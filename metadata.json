@@ -1,0 +1,6 @@
+{
+  "name": "DeckRemote",
+  "description": "Customizable dark-mode Wi-Fi remote for Sony Bravia TVs with touchpad, voice control, clipboard paste, automations, diagnostics, and quick-access widget.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
