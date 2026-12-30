@@ -285,6 +285,7 @@ private fun DeckRemoteRoot(viewModel: DeckRemoteViewModel) {
         PinPairingDialog(
             state = pinPairing,
             onSubmitPin = viewModel::submitPinPairing,
+            onSavePsk = viewModel::saveAndVerifyPsk,
             onRetry = { viewModel.startPinPairing(pinPairing.tv) },
             onDismiss = viewModel::dismissPinPairing
         )

@@ -349,8 +349,11 @@ class BraviaApiClient(
                 val (vol, maxVol, muted) = if (volRes is BraviaResult.Success) volRes.data else Triple(0, 100, false)
                 val hasAuth = tv.psk.isNotBlank() || tv.authCookie.isNotBlank()
                 val model = if (hasAuth) {
-                    val sysRes = getSystemInfo(tv)
-                    if (sysRes is BraviaResult.Success) sysRes.data else tv.modelName
+                    when (val sysRes = getSystemInfo(tv)) {
+                        is BraviaResult.Success -> sysRes.data
+                        is BraviaResult.AuthError -> return sysRes
+                        else -> tv.modelName
+                    }
                 } else {
                     tv.modelName
                 }
@@ -528,27 +531,55 @@ class BraviaApiClient(
         try {
             httpClient.newCall(reqBuilder.build()).execute().use { response ->
                 val code = response.code
+                val wwwAuth = response.header("WWW-Authenticate").orEmpty()
+                val bodyStr = response.body?.string().orEmpty().replace(Regex("\\s+"), " ").take(200)
                 val cookies = response.headers("Set-Cookie")
                 val authToken = cookies.firstNotNullOfOrNull { header ->
                     val part = header.split(";").firstOrNull()?.trim().orEmpty()
                     if (part.startsWith("auth=")) part.removePrefix("auth=") else null
                 }
                 if (response.isSuccessful) {
-                    DebugLogStore.info("AUTH", "PIN pairing succeeded", "host=${tv.ipAddress}:${tv.port} cookieReceived=${authToken != null}")
-                    return@withContext BraviaResult.Success(authToken)
-                }
-                if (code == 401) {
                     DebugLogStore.info(
                         "AUTH",
-                        if (pin == null) "TV displayed PIN challenge (HTTP 401)" else "Entered PIN was rejected (HTTP 401)",
-                        "host=${tv.ipAddress}:${tv.port}"
+                        "PIN pairing succeeded",
+                        "host=${tv.ipAddress}:${tv.port} cookieReceived=${authToken != null}"
+                    )
+                    return@withContext BraviaResult.Success(authToken)
+                }
+                val isBasicChallenge = wwwAuth.contains("Basic", ignoreCase = true)
+                val isForbidden = code == 403 || bodyStr.contains("Forbidden", ignoreCase = true) ||
+                    bodyStr.contains("\"error\"", ignoreCase = true)
+                if (code == 401 && !isForbidden) {
+                    DebugLogStore.info(
+                        "AUTH",
+                        if (pin == null) "PIN challenge response (HTTP 401)" else "Entered PIN was rejected (HTTP 401)",
+                        "host=${tv.ipAddress}:${tv.port} basic=$isBasicChallenge wwwAuth=${wwwAuth.ifBlank { "none" }} body=${bodyStr.ifBlank { "empty" }}"
                     )
                     return@withContext BraviaResult.AuthError(
                         httpCode = 401,
-                        message = if (pin == null) "Enter the 4-digit PIN shown on your TV" else "Wrong PIN — check your TV screen and try again"
+                        message = if (pin == null) {
+                            if (isBasicChallenge) {
+                                "Check your TV screen for the 4-digit PIN. If nothing appears, tap Use PSK below."
+                            } else {
+                                "TV returned HTTP 401 without a Basic PIN prompt. If your TV is set to Pre-Shared Key mode, tap Use PSK below."
+                            }
+                        } else {
+                            "Wrong PIN — check your TV screen and try again"
+                        }
                     )
                 }
-                val detail = "HTTP $code ${response.message}"
+                if (isForbidden) {
+                    DebugLogStore.warn(
+                        "AUTH",
+                        "TV refused PIN pairing (HTTP $code)",
+                        "host=${tv.ipAddress}:${tv.port} wwwAuth=${wwwAuth.ifBlank { "none" }} body=${bodyStr.ifBlank { "empty" }}"
+                    )
+                    return@withContext BraviaResult.ApiError(
+                        code = code,
+                        message = "Your TV blocked PIN pairing (likely set to Pre-Shared Key only). Use the PSK tab instead, or change TV IP Control Authentication to 'Normal and Pre-Shared Key'."
+                    )
+                }
+                val detail = "HTTP $code ${response.message}${if (bodyStr.isNotBlank()) " · $bodyStr" else ""}"
                 DebugLogStore.error("AUTH", "PIN pairing failed", "host=${tv.ipAddress}:${tv.port} $detail")
                 BraviaResult.NetworkError(detail)
             }

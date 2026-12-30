@@ -85,6 +85,7 @@ data class PinPairingUiState(
     val tv: SavedTvEntity? = null,
     val isLoading: Boolean = false,
     val awaitingPinEntry: Boolean = false,
+    val pskSuggested: Boolean = false,
     val message: String = "",
     val errorMessage: String? = null
 )
@@ -698,10 +699,19 @@ class DeckRemoteViewModel(
         viewModelScope.launch { repo.toggleFavorite(tv) }
     }
 
-    // ---- Sony Bravia 4-digit PIN Pairing (actRegister) ----
+    // ---- Sony Bravia 4-digit PIN Pairing (actRegister) & Inline PSK Setup ----
 
-    private fun pairingClientId(tv: SavedTvEntity): String = "DeckRemote:${tv.id.coerceAtLeast(1L)}"
-    private fun pairingNickname(): String = "DeckRemote (${Build.MODEL.take(24)})"
+    private var currentPairingClientId: String = ""
+
+    private fun generatePairingClientId(): String {
+        val suffix = ((System.currentTimeMillis() / 100L) % 0xFFFFFFL).toString(16).padStart(6, '0')
+        return "DeckRemote:$suffix"
+    }
+
+    private fun pairingNickname(): String {
+        val cleanModel = Build.MODEL.replace(Regex("[^A-Za-z0-9 ]"), "").trim().take(16)
+        return if (cleanModel.isNotBlank()) "DeckRemote $cleanModel" else "DeckRemote"
+    }
 
     fun startPinPairing(tv: SavedTvEntity? = uiState.value.activeTv) {
         val target = tv ?: run {
@@ -710,13 +720,16 @@ class DeckRemoteViewModel(
         }
         viewModelScope.launch {
             val effective = maybeAutoFixPort(target)
+            currentPairingClientId = generatePairingClientId()
+            DebugLogStore.info("AUTH", "Requesting PIN pairing", "host=${effective.ipAddress}:${effective.port} clientId=$currentPairingClientId")
             _pinPairing.value = PinPairingUiState(
                 tv = effective,
                 isLoading = true,
                 awaitingPinEntry = false,
+                pskSuggested = false,
                 message = "Requesting 4-digit PIN on ${effective.name}…"
             )
-            when (val res = repo.apiClient.requestPinPairing(effective, pairingClientId(effective), pairingNickname())) {
+            when (val res = repo.apiClient.requestPinPairing(effective, currentPairingClientId, pairingNickname())) {
                 is BraviaResult.Success -> {
                     val token = res.data
                     if (!token.isNullOrBlank()) {
@@ -728,7 +741,8 @@ class DeckRemoteViewModel(
                         _pinPairing.value = PinPairingUiState(
                             tv = effective,
                             awaitingPinEntry = true,
-                            message = "Already registered or accepted. You can close this or enter a PIN if shown."
+                            pskSuggested = false,
+                            message = "TV responded OK without a new PIN cookie. If no PIN is on screen, use the PSK tab instead."
                         )
                     }
                 }
@@ -737,7 +751,8 @@ class DeckRemoteViewModel(
                         tv = effective,
                         isLoading = false,
                         awaitingPinEntry = true,
-                        message = "Check your TV screen and enter the 4-digit PIN code."
+                        pskSuggested = false,
+                        message = res.message
                     )
                 }
                 is BraviaResult.NetworkError -> {
@@ -745,13 +760,16 @@ class DeckRemoteViewModel(
                         tv = effective,
                         isLoading = false,
                         awaitingPinEntry = false,
-                        errorMessage = "${res.message}. Make sure IP Control Auth is set to 'Normal' or 'Normal and Pre-Shared Key' on the TV."
+                        pskSuggested = true,
+                        errorMessage = "${res.message}. If you already set a Pre-Shared Key on your TV, enter it in the PSK tab."
                     )
                 }
                 is BraviaResult.ApiError -> {
                     _pinPairing.value = PinPairingUiState(
                         tv = effective,
                         isLoading = false,
+                        awaitingPinEntry = false,
+                        pskSuggested = true,
                         errorMessage = res.message
                     )
                 }
@@ -766,9 +784,10 @@ class DeckRemoteViewModel(
             _pinPairing.update { it.copy(errorMessage = "Enter all 4 digits shown on the TV.") }
             return
         }
+        val clientId = currentPairingClientId.ifBlank { generatePairingClientId() }
         viewModelScope.launch {
             _pinPairing.update { it.copy(isLoading = true, errorMessage = null) }
-            when (val res = repo.apiClient.completePinPairing(target, pairingClientId(target), pairingNickname(), cleanPin)) {
+            when (val res = repo.apiClient.completePinPairing(target, clientId, pairingNickname(), cleanPin)) {
                 is BraviaResult.Success -> {
                     val token = res.data.orEmpty()
                     if (token.isNotBlank()) {
@@ -787,6 +806,55 @@ class DeckRemoteViewModel(
                 }
                 is BraviaResult.ApiError -> {
                     _pinPairing.update { it.copy(isLoading = false, errorMessage = res.message) }
+                }
+            }
+        }
+    }
+
+    fun saveAndVerifyPsk(psk: String) {
+        val target = _pinPairing.value.tv ?: uiState.value.activeTv ?: return
+        val cleanPsk = psk.trim()
+        if (cleanPsk.isEmpty()) {
+            _pinPairing.update { it.copy(errorMessage = "Enter the Pre-Shared Key set on your Sony TV.") }
+            return
+        }
+        viewModelScope.launch {
+            _pinPairing.update { it.copy(isLoading = true, errorMessage = null, message = "Testing Pre-Shared Key with ${target.name}…") }
+            val candidate = target.copy(psk = cleanPsk)
+            when (val test = repo.apiClient.getSystemInfo(candidate)) {
+                is BraviaResult.Success -> {
+                    repo.saveTv(candidate)
+                    _pinPairing.value = PinPairingUiState()
+                    consecutiveNetworkFailures = 0
+                    showFeedback("PSK verified & connected to ${target.name}!")
+                    refreshTvStatusInternal(candidate, silent = false)
+                }
+                is BraviaResult.AuthError -> {
+                    _pinPairing.update {
+                        it.copy(
+                            isLoading = false,
+                            pskSuggested = true,
+                            errorMessage = "The TV rejected that PSK (HTTP ${test.httpCode}). Double-check the exact case-sensitive key in TV IP Control settings."
+                        )
+                    }
+                }
+                is BraviaResult.NetworkError -> {
+                    _pinPairing.update {
+                        it.copy(
+                            isLoading = false,
+                            pskSuggested = true,
+                            errorMessage = "Could not reach TV to verify PSK: ${test.message}"
+                        )
+                    }
+                }
+                is BraviaResult.ApiError -> {
+                    _pinPairing.update {
+                        it.copy(
+                            isLoading = false,
+                            pskSuggested = true,
+                            errorMessage = "TV returned error: ${test.message}"
+                        )
+                    }
                 }
             }
         }
