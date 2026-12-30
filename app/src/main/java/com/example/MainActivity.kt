@@ -235,6 +235,8 @@ private fun DeckRemoteRoot(viewModel: DeckRemoteViewModel) {
                             onToggleAutoReconnect = viewModel::setAutoReconnect,
                             onToggleDarkMode = viewModel::setDarkMode,
                             onToggleHaptics = viewModel::setHapticsEnabled,
+                            onExportSettings = viewModel::exportSettingsBackup,
+                            onImportSettings = viewModel::importSettingsBackup,
                             modifier = contentModifier
                         )
                         DeckDestination.AUTOMATIONS -> AutomationsScreen(
