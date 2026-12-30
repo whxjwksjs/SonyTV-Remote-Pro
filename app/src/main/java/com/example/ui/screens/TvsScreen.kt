@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -76,10 +80,18 @@ fun TvsScreen(
     onToggleAutoReconnect: (Boolean) -> Unit,
     onToggleDarkMode: (Boolean) -> Unit,
     onToggleHaptics: (Boolean) -> Unit,
+    onExportSettings: (Uri) -> Unit,
+    onImportSettings: (Uri) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var editingTv by remember { mutableStateOf<SavedTvEntity?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
+    val exportSettingsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri -> if (uri != null) onExportSettings(uri) }
+    val importSettingsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) onImportSettings(uri) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize().padding(horizontal = 16.dp),
@@ -199,6 +211,21 @@ fun TvsScreen(
                     Text("PREFERENCES", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     PreferenceToggleRow("Auto-reconnect on Wi-Fi", "Quickly restores dropped TV links", uiState.preferences.autoReconnect, onToggleAutoReconnect)
                     PreferenceToggleRow("Tactile haptics", "Subtle vibration on remote taps", uiState.preferences.hapticsEnabled, onToggleHaptics)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { exportSettingsLauncher.launch("DeckRemote-settings.json") },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Export settings") }
+                        OutlinedButton(
+                            onClick = { importSettingsLauncher.launch(arrayOf("application/json", "text/json")) },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Import settings") }
+                    }
+                    Text(
+                        "Backups include app preferences and widget layout. Saved TV devices and login credentials are excluded.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.DarkMode, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(10.dp))
