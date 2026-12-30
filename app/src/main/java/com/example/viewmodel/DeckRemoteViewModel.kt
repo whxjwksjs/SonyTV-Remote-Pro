@@ -86,6 +86,7 @@ data class PinPairingUiState(
     val isLoading: Boolean = false,
     val awaitingPinEntry: Boolean = false,
     val pskSuggested: Boolean = false,
+    val pinRequestSeq: Int = 0,
     val message: String = "",
     val errorMessage: String? = null
 )
@@ -112,6 +113,7 @@ class DeckRemoteViewModel(
 
     private var reconnectJob: Job? = null
     private var consecutiveNetworkFailures = 0
+    private var lastAutoRelocateMs = 0L
 
     val uiState: StateFlow<DeckUiState> = combine(
         repo.preferences.preferences,
@@ -267,7 +269,11 @@ class DeckRemoteViewModel(
         return tv
     }
 
-    private suspend fun refreshTvStatusInternal(tv: SavedTvEntity, silent: Boolean): Boolean {
+    private suspend fun refreshTvStatusInternal(
+        tv: SavedTvEntity,
+        silent: Boolean,
+        allowAutoRelocate: Boolean = true
+    ): Boolean {
         return when (val res = repo.apiClient.fetchSnapshot(tv)) {
             is BraviaResult.Success -> {
                 consecutiveNetworkFailures = 0
@@ -279,6 +285,13 @@ class DeckRemoteViewModel(
                 }
                 repo.markConnected(tv.id)
                 if (res.data.isPoweredOn && (tv.psk.isNotBlank() || tv.authCookie.isNotBlank())) {
+                    if (tv.macAddress.isBlank()) {
+                        val details = repo.apiClient.getSystemDetails(tv)
+                        if (details is BraviaResult.Success && details.data.second.isNotBlank()) {
+                            repo.updateTvMac(tv.id, details.data.second)
+                            DebugLogStore.info("APP", "Auto-saved TV MAC address", "${tv.name} -> ${details.data.second}")
+                        }
+                    }
                     val inputsRes = repo.apiClient.getExternalInputs(tv)
                     if (inputsRes is BraviaResult.Success) {
                         _externalInputs.value = inputsRes.data
@@ -299,6 +312,14 @@ class DeckRemoteViewModel(
             }
             is BraviaResult.NetworkError -> {
                 consecutiveNetworkFailures++
+                // If the TV appears unreachable (e.g., DHCP IP changed), try auto-locating it silently via SSDP.
+                if (allowAutoRelocate && (consecutiveNetworkFailures >= 2 || !silent)) {
+                    val relocated = tryAutoRelocateTv(tv)
+                    if (relocated != null) {
+                        consecutiveNetworkFailures = 0
+                        return refreshTvStatusInternal(relocated, silent = silent, allowAutoRelocate = false)
+                    }
+                }
                 // Tolerate brief transient Wi-Fi glitches before dropping to OFFLINE.
                 _connectionState.value = when {
                     !silent -> ConnectionState.OFFLINE
@@ -310,6 +331,56 @@ class DeckRemoteViewModel(
                 false
             }
         }
+    }
+
+    /**
+     * Automatically finds a saved Sony TV on Wi-Fi when its IP address changes (via router DHCP).
+     * Matches strictly by UPnP UDN first, then by unique model name (e.g., XBR-55X800H).
+     */
+    private suspend fun tryAutoRelocateTv(tv: SavedTvEntity): SavedTvEntity? {
+        val now = System.currentTimeMillis()
+        if (now - lastAutoRelocateMs < 30_000L) return null
+        lastAutoRelocateMs = now
+
+        val found = container.ssdpScanner.scanForSonyTvs(timeoutMs = 2800)
+        if (found.isEmpty()) return null
+
+        val match = findMatchingDiscoveredTv(tv, found) ?: return null
+        if (match.ipAddress == tv.ipAddress && match.port == tv.port && (tv.udn.isNotBlank() || match.udn.isBlank())) {
+            return null
+        }
+
+        val updated = tv.copy(
+            ipAddress = match.ipAddress,
+            port = match.port,
+            udn = match.udn.ifBlank { tv.udn }
+        )
+        repo.updateTvEndpoint(tv.id, updated.ipAddress, updated.port, updated.udn)
+        DebugLogStore.info(
+            "APP",
+            "Auto-relocated saved TV IP",
+            "${tv.name} (${tv.modelName}) ${tv.ipAddress}:${tv.port} -> ${updated.ipAddress}:${updated.port}"
+        )
+        showFeedback("Found ${tv.name} at new IP ${updated.ipAddress}")
+        return updated
+    }
+
+    private fun findMatchingDiscoveredTv(tv: SavedTvEntity, found: List<DiscoveredTv>): DiscoveredTv? {
+        if (tv.udn.isNotBlank()) {
+            val byUdn = found.firstOrNull { it.udn.equals(tv.udn, ignoreCase = true) }
+            if (byUdn != null) return byUdn
+        }
+        val model = tv.modelName.trim()
+        if (model.isNotBlank() && !model.equals("Sony Bravia TV", ignoreCase = true)) {
+            val byModel = found.filter { it.modelName.equals(model, ignoreCase = true) }
+            if (byModel.size == 1) return byModel.first()
+        }
+        val name = tv.name.trim()
+        if (name.isNotBlank()) {
+            val byName = found.filter { it.friendlyName.equals(name, ignoreCase = true) }
+            if (byName.size == 1) return byName.first()
+        }
+        return null
     }
 
     // ---- Remote Commands ----
@@ -702,6 +773,7 @@ class DeckRemoteViewModel(
     // ---- Sony Bravia 4-digit PIN Pairing (actRegister) & Inline PSK Setup ----
 
     private var currentPairingClientId: String = ""
+    private var currentPairingTvId: Long = -1L
 
     private fun generatePairingClientId(): String {
         val suffix = ((System.currentTimeMillis() / 100L) % 0xFFFFFFL).toString(16).padStart(6, '0')
@@ -720,14 +792,19 @@ class DeckRemoteViewModel(
         }
         viewModelScope.launch {
             val effective = maybeAutoFixPort(target)
-            currentPairingClientId = generatePairingClientId()
+            if (currentPairingTvId != effective.id || currentPairingClientId.isBlank()) {
+                currentPairingTvId = effective.id
+                currentPairingClientId = generatePairingClientId()
+            }
+            val prevSeq = _pinPairing.value.pinRequestSeq
             DebugLogStore.info("AUTH", "Requesting PIN pairing", "host=${effective.ipAddress}:${effective.port} clientId=$currentPairingClientId")
             _pinPairing.value = PinPairingUiState(
                 tv = effective,
                 isLoading = true,
-                awaitingPinEntry = false,
+                awaitingPinEntry = _pinPairing.value.tv?.id == effective.id && _pinPairing.value.awaitingPinEntry,
                 pskSuggested = false,
-                message = "Requesting 4-digit PIN on ${effective.name}…"
+                pinRequestSeq = prevSeq,
+                message = "Requesting 4-digit registration code on ${effective.name}…"
             )
             when (val res = repo.apiClient.requestPinPairing(effective, currentPairingClientId, pairingNickname())) {
                 is BraviaResult.Success -> {
@@ -742,16 +819,19 @@ class DeckRemoteViewModel(
                             tv = effective,
                             awaitingPinEntry = true,
                             pskSuggested = false,
-                            message = "TV responded OK without a new PIN cookie. If no PIN is on screen, use the PSK tab instead."
+                            pinRequestSeq = prevSeq + 1,
+                            message = "TV responded OK without a new cookie. If a code is shown on screen, enter it below."
                         )
                     }
                 }
                 is BraviaResult.AuthError -> {
+                    val isBusy503 = res.httpCode == 503
                     _pinPairing.value = PinPairingUiState(
                         tv = effective,
                         isLoading = false,
                         awaitingPinEntry = true,
                         pskSuggested = false,
+                        pinRequestSeq = if (isBusy503) prevSeq else prevSeq + 1,
                         message = res.message
                     )
                 }
@@ -760,8 +840,9 @@ class DeckRemoteViewModel(
                         tv = effective,
                         isLoading = false,
                         awaitingPinEntry = false,
-                        pskSuggested = true,
-                        errorMessage = "${res.message}. If you already set a Pre-Shared Key on your TV, enter it in the PSK tab."
+                        pskSuggested = false,
+                        pinRequestSeq = prevSeq,
+                        errorMessage = "${res.message}. Make sure the TV is on and on the same Wi-Fi."
                     )
                 }
                 is BraviaResult.ApiError -> {
@@ -769,7 +850,8 @@ class DeckRemoteViewModel(
                         tv = effective,
                         isLoading = false,
                         awaitingPinEntry = false,
-                        pskSuggested = true,
+                        pskSuggested = res.code == 403,
+                        pinRequestSeq = prevSeq,
                         errorMessage = res.message
                     )
                 }
@@ -793,6 +875,8 @@ class DeckRemoteViewModel(
                     if (token.isNotBlank()) {
                         repo.updateTvAuthCookie(target.id, token)
                     }
+                    currentPairingClientId = ""
+                    currentPairingTvId = -1L
                     _pinPairing.value = PinPairingUiState()
                     consecutiveNetworkFailures = 0
                     showFeedback("Paired with ${target.name}!")
@@ -820,21 +904,24 @@ class DeckRemoteViewModel(
         }
         viewModelScope.launch {
             _pinPairing.update { it.copy(isLoading = true, errorMessage = null, message = "Testing Pre-Shared Key with ${target.name}…") }
-            val candidate = target.copy(psk = cleanPsk)
-            when (val test = repo.apiClient.getSystemInfo(candidate)) {
+            val candidate = target.copy(psk = cleanPsk, authCookie = "")
+            when (val test = repo.apiClient.getSystemDetails(candidate)) {
                 is BraviaResult.Success -> {
-                    repo.saveTv(candidate)
+                    val autoMac = test.data.second.ifBlank { candidate.macAddress }
+                    val savedTv = candidate.copy(macAddress = autoMac)
+                    repo.saveTv(savedTv)
+                    currentPairingClientId = ""
+                    currentPairingTvId = -1L
                     _pinPairing.value = PinPairingUiState()
                     consecutiveNetworkFailures = 0
                     showFeedback("PSK verified & connected to ${target.name}!")
-                    refreshTvStatusInternal(candidate, silent = false)
+                    refreshTvStatusInternal(savedTv, silent = false)
                 }
                 is BraviaResult.AuthError -> {
                     _pinPairing.update {
                         it.copy(
                             isLoading = false,
-                            pskSuggested = true,
-                            errorMessage = "The TV rejected that PSK (HTTP ${test.httpCode}). Double-check the exact case-sensitive key in TV IP Control settings."
+                            errorMessage = "The TV at ${target.ipAddress} (${target.modelName}) rejected that PSK (HTTP ${test.httpCode}). Double-check the exact case-sensitive key set on that TV."
                         )
                     }
                 }
@@ -842,7 +929,6 @@ class DeckRemoteViewModel(
                     _pinPairing.update {
                         it.copy(
                             isLoading = false,
-                            pskSuggested = true,
                             errorMessage = "Could not reach TV to verify PSK: ${test.message}"
                         )
                     }
@@ -851,7 +937,6 @@ class DeckRemoteViewModel(
                     _pinPairing.update {
                         it.copy(
                             isLoading = false,
-                            pskSuggested = true,
                             errorMessage = "TV returned error: ${test.message}"
                         )
                     }
@@ -897,23 +982,23 @@ class DeckRemoteViewModel(
             _discoveredTvs.value = found
             _isScanningTvs.value = false
             val active = uiState.value.activeTv
+            val matched = if (active != null) findMatchingDiscoveredTv(active, found) else null
             when {
                 found.isEmpty() -> {
                     showFeedback("No Sony Bravia TV responded on Wi-Fi", isError = true)
                 }
+                active != null && matched != null -> {
+                    repo.updateTvEndpoint(active.id, matched.ipAddress, matched.port, matched.udn)
+                    showFeedback("Matched ${matched.friendlyName} (${matched.ipAddress}:${matched.port})")
+                    runDiagnostics()
+                }
                 active != null && found.size == 1 -> {
                     val match = found.first()
-                    if (match.ipAddress != active.ipAddress) {
-                        repo.updateTvIp(active.id, match.ipAddress)
-                    }
-                    if (match.port != active.port) {
-                        repo.updateTvPort(active.id, match.port)
-                    }
+                    repo.updateTvEndpoint(active.id, match.ipAddress, match.port, match.udn)
                     showFeedback("Matched ${match.friendlyName} (${match.ipAddress}:${match.port})")
                     runDiagnostics()
                 }
                 else -> {
-                    // Multiple Sony TVs found: don't blindly flip the saved TV's IP!
                     showFeedback("Found ${found.size} Sony TVs — pick the right one in the TVs tab")
                 }
             }

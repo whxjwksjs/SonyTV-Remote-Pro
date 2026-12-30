@@ -57,8 +57,7 @@ class BraviaApiClient(
             .header("Content-Type", "application/json")
         if (tv.psk.isNotBlank()) {
             requestBuilder.header("X-Auth-PSK", tv.psk.trim())
-        }
-        if (tv.authCookie.isNotBlank()) {
+        } else if (tv.authCookie.isNotBlank()) {
             requestBuilder.header("Cookie", "auth=${tv.authCookie.trim()}")
         }
 
@@ -129,15 +128,27 @@ class BraviaApiClient(
         }
     }
 
-    suspend fun getSystemInfo(tv: SavedTvEntity): BraviaResult<String> {
+    suspend fun getSystemInfo(tv: SavedTvEntity): BraviaResult<String> =
+        when (val res = getSystemDetails(tv)) {
+            is BraviaResult.Success -> BraviaResult.Success(res.data.first, res.latencyMs)
+            is BraviaResult.AuthError -> res
+            is BraviaResult.NetworkError -> res
+            is BraviaResult.ApiError -> res
+        }
+
+    /**
+     * Fetches display model name and MAC address (`macAddr`) from /sony/system getSystemInformation.
+     */
+    suspend fun getSystemDetails(tv: SavedTvEntity): BraviaResult<Pair<String, String>> {
         val res = postJsonRpc(tv, "/sony/system", "getSystemInformation")
         return when (res) {
             is BraviaResult.Success -> {
                 val info = res.data.optJSONArray("result")?.optJSONObject(0)
                 val model = info?.optString("model").orEmpty().ifBlank { "Sony Bravia TV" }
                 val name = info?.optString("name").orEmpty()
+                val mac = info?.optString("macAddr").orEmpty().trim()
                 val display = if (name.isNotBlank() && name != model) "$model ($name)" else model
-                BraviaResult.Success(display, res.latencyMs)
+                BraviaResult.Success(display to mac, res.latencyMs)
             }
             is BraviaResult.AuthError -> res
             is BraviaResult.NetworkError -> res
@@ -399,8 +410,7 @@ class BraviaApiClient(
 
             if (tv.psk.isNotBlank()) {
                 requestBuilder.header("X-Auth-PSK", tv.psk.trim())
-            }
-            if (tv.authCookie.isNotBlank()) {
+            } else if (tv.authCookie.isNotBlank()) {
                 requestBuilder.header("Cookie", "auth=${tv.authCookie.trim()}")
             }
 
@@ -547,25 +557,31 @@ class BraviaApiClient(
                     return@withContext BraviaResult.Success(authToken)
                 }
                 val isBasicChallenge = wwwAuth.contains("Basic", ignoreCase = true)
-                val isForbidden = code == 403 || bodyStr.contains("Forbidden", ignoreCase = true) ||
-                    bodyStr.contains("\"error\"", ignoreCase = true)
+                val isForbidden = code == 403 || (code != 401 && bodyStr.contains("Forbidden", ignoreCase = true))
                 if (code == 401 && !isForbidden) {
                     DebugLogStore.info(
                         "AUTH",
-                        if (pin == null) "PIN challenge response (HTTP 401)" else "Entered PIN was rejected (HTTP 401)",
+                        if (pin == null) "TV displayed 4-digit PIN prompt (HTTP 401)" else "Entered PIN was rejected (HTTP 401)",
                         "host=${tv.ipAddress}:${tv.port} basic=$isBasicChallenge wwwAuth=${wwwAuth.ifBlank { "none" }} body=${bodyStr.ifBlank { "empty" }}"
                     )
                     return@withContext BraviaResult.AuthError(
                         httpCode = 401,
                         message = if (pin == null) {
-                            if (isBasicChallenge) {
-                                "Check your TV screen for the 4-digit PIN. If nothing appears, tap Use PSK below."
-                            } else {
-                                "TV returned HTTP 401 without a Basic PIN prompt. If your TV is set to Pre-Shared Key mode, tap Use PSK below."
-                            }
+                            "Look at your TV screen and enter the 4-digit device registration code below."
                         } else {
-                            "Wrong PIN — check your TV screen and try again"
+                            "Wrong code — double-check the 4 digits shown on your TV and try again."
                         }
+                    )
+                }
+                if (code == 503) {
+                    DebugLogStore.warn(
+                        "AUTH",
+                        "PIN popup already active or busy (HTTP 503)",
+                        "host=${tv.ipAddress}:${tv.port} body=${bodyStr.ifBlank { "empty" }}"
+                    )
+                    return@withContext BraviaResult.AuthError(
+                        httpCode = 503,
+                        message = "A registration code popup is already open on your TV — enter that 4-digit code below (or dismiss it on the TV and wait ~10s before tapping Resend)."
                     )
                 }
                 if (isForbidden) {
@@ -592,9 +608,9 @@ class BraviaApiClient(
     companion object {
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .connectionPool(ConnectionPool(4, 30, TimeUnit.SECONDS))
-            .connectTimeout(4500, TimeUnit.MILLISECONDS)
-            .readTimeout(6000, TimeUnit.MILLISECONDS)
-            .writeTimeout(4500, TimeUnit.MILLISECONDS)
+            .connectTimeout(5000, TimeUnit.MILLISECONDS)
+            .readTimeout(8000, TimeUnit.MILLISECONDS)
+            .writeTimeout(5000, TimeUnit.MILLISECONDS)
             .retryOnConnectionFailure(true)
             .build()
     }

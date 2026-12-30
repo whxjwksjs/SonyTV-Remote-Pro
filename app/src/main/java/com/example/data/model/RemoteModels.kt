@@ -142,7 +142,8 @@ data class DiscoveredTv(
     val friendlyName: String,
     val modelName: String = "Sony Bravia TV",
     val port: Int = 80,
-    val locationUrl: String = ""
+    val locationUrl: String = "",
+    val udn: String = ""
 )
 
 data class ExternalInputInfo(

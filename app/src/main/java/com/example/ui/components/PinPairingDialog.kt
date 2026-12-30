@@ -19,6 +19,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -28,6 +29,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.viewmodel.PinPairingUiState
+import kotlinx.coroutines.delay
 
 @Composable
 fun PinPairingDialog(
@@ -40,17 +42,36 @@ fun PinPairingDialog(
     val tv = state.tv ?: return
     var pin by remember(tv.id) { mutableStateOf("") }
     var psk by remember(tv.id) { mutableStateOf(tv.psk) }
-    var usePskMode by remember(tv.id) { mutableStateOf(state.pskSuggested) }
+    var usePskMode by remember(tv.id) { mutableStateOf(false) }
+    var secondsLeft by remember(state.pinRequestSeq) { mutableIntStateOf(60) }
 
     LaunchedEffect(state.pskSuggested) {
-        if (state.pskSuggested) {
+        if (state.pskSuggested && !state.awaitingPinEntry) {
             usePskMode = true
+        }
+    }
+
+    LaunchedEffect(state.awaitingPinEntry, state.pinRequestSeq, usePskMode) {
+        if (state.awaitingPinEntry && !usePskMode) {
+            while (secondsLeft > 0) {
+                delay(1000L)
+                secondsLeft--
+            }
         }
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Pair with ${tv.name}") },
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Pair with ${tv.name}")
+                Text(
+                    text = "${tv.ipAddress}:${tv.port} · ${tv.modelName}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
@@ -81,7 +102,7 @@ fun PinPairingDialog(
 
                 if (usePskMode) {
                     Text(
-                        text = "No PIN popup needed. Enter the exact Pre-Shared Key (case-sensitive) configured on your Sony TV.",
+                        text = "Enter the exact Pre-Shared Key (case-sensitive) configured in this TV's IP Control settings.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -94,21 +115,30 @@ fun PinPairingDialog(
                         modifier = Modifier.fillMaxWidth().testTag("input_dialog_psk")
                     )
                     Text(
-                        text = "Sony X800H: Settings → Network & Internet → Home network setup → IP control → Authentication → 'Pre-Shared Key' (or 'Normal and Pre-Shared Key').",
+                        text = "On this TV: Settings → Network & Internet → Home network setup → IP control → Authentication → 'Normal and Pre-Shared Key' (or 'Pre-Shared Key').",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 } else {
                     Text(
-                        text = state.message.ifBlank { "Use the 4-digit PIN displayed on your Sony TV screen." },
+                        text = state.message.ifBlank { "Look at your TV screen and enter the 4-digit registration code." },
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                     if (state.awaitingPinEntry) {
+                        Text(
+                            text = if (secondsLeft > 0) {
+                                "Code active on TV · ${secondsLeft}s remaining"
+                            } else {
+                                "Code may have expired — tap Resend for a fresh one"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                         OutlinedTextField(
                             value = pin,
                             onValueChange = { if (it.length <= 4) pin = it.filter(Char::isDigit) },
-                            label = { Text("4-Digit TV PIN") },
+                            label = { Text("4-Digit TV Code") },
                             placeholder = { Text("1234") },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
@@ -116,7 +146,7 @@ fun PinPairingDialog(
                         )
                     }
                     Text(
-                        text = "TV not showing a PIN? Tap 'Use PSK' above if you set a Pre-Shared Key. Otherwise press Home on the TV and verify Settings → Network & Internet → Home network setup → IP control → Authentication is 'Normal and Pre-Shared Key' and Remote device settings → Control remotely is ON.",
+                        text = "Tip: Don't tap Resend while a code popup is already visible on the TV (Sony TVs only allow one popup at a time).",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

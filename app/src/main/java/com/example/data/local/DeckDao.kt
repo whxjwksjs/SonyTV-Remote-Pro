@@ -43,6 +43,15 @@ interface TvDao {
     @Query("UPDATE saved_tvs SET authCookie = :cookie WHERE id = :id")
     suspend fun updateAuthCookie(id: Long, cookie: String)
 
+    @Query("UPDATE saved_tvs SET macAddress = :mac WHERE id = :id")
+    suspend fun updateMacAddress(id: Long, mac: String)
+
+    @Query("UPDATE saved_tvs SET udn = :udn WHERE id = :id")
+    suspend fun updateUdn(id: Long, udn: String)
+
+    @Query("UPDATE saved_tvs SET ipAddress = :newIp, port = :newPort, udn = CASE WHEN :udn != '' THEN :udn ELSE udn END WHERE id = :id")
+    suspend fun updateEndpoint(id: Long, newIp: String, newPort: Int, udn: String)
+
     @Query("UPDATE saved_tvs SET isFavorite = :fav WHERE id = :id")
     suspend fun setFavorite(id: Long, fav: Boolean)
 }

@@ -14,7 +14,7 @@ import com.example.data.model.RemoteModuleType
         RemoteModuleEntity::class,
         AutomationEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class DeckDatabase : RoomDatabase() {
@@ -29,6 +29,12 @@ abstract class DeckDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE saved_tvs ADD COLUMN udn TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         @Volatile
         private var INSTANCE: DeckDatabase? = null
 
@@ -39,7 +45,7 @@ abstract class DeckDatabase : RoomDatabase() {
                     DeckDatabase::class.java,
                     "deck_remote.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

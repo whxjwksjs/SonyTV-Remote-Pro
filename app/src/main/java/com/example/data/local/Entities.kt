@@ -14,6 +14,7 @@ data class SavedTvEntity(
     val psk: String = "",
     val authCookie: String = "",
     val modelName: String = "Sony Bravia TV",
+    val udn: String = "",
     val isFavorite: Boolean = false,
     val lastConnectedMs: Long = 0L
 )

@@ -29,7 +29,7 @@ class SsdpDiscoveryScanner(private val context: Context) {
     suspend fun scanForSonyTvs(timeoutMs: Int = 3500): List<DiscoveredTv> =
         withContext(Dispatchers.IO) {
             DebugLogStore.info("SSDP", "Starting Sony Bravia multicast scan", "timeout=${timeoutMs}ms")
-            val candidates = linkedMapOf<String, Pair<String, String>>() // ip -> (location, server)
+            val candidates = linkedMapOf<String, Triple<String, String, String>>() // ip -> (location, server, usn)
             val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
             val multicastLock = wifiManager?.createMulticastLock("deck_remote_ssdp")?.apply {
                 setReferenceCounted(false)
@@ -69,6 +69,7 @@ class SsdpDiscoveryScanner(private val context: Context) {
                             val location = extractHeader(text, "LOCATION").orEmpty()
                             val serverHeader = extractHeader(text, "SERVER").orEmpty()
                             val stHeader = extractHeader(text, "ST").orEmpty()
+                            val usnHeader = extractHeader(text, "USN").orEmpty()
                             val hostIp = location.takeIf { it.isNotBlank() }
                                 ?.let { runCatching { URI(it).host }.getOrNull() }
                                 ?: response.address.hostAddress.orEmpty()
@@ -81,7 +82,7 @@ class SsdpDiscoveryScanner(private val context: Context) {
                                 // Prefer ScalarWebAPI LOCATION if multiple responses arrive for same IP
                                 val existing = candidates[hostIp]
                                 if (existing == null || stHeader.contains("ScalarWebAPI", true)) {
-                                    candidates[hostIp] = location to serverHeader
+                                    candidates[hostIp] = Triple(location, serverHeader, usnHeader)
                                 }
                             }
                         } catch (_: SocketTimeoutException) {
@@ -98,15 +99,16 @@ class SsdpDiscoveryScanner(private val context: Context) {
 
             // Enrich every candidate by reading its UPnP description XML for true name, model, and API port.
             val results = mutableListOf<DiscoveredTv>()
-            for ((ip, pair) in candidates) {
-                val (location, server) = pair
-                val info = fetchDeviceDescription(ip, location, server)
+            for ((ip, triple) in candidates) {
+                val (location, server, usn) = triple
+                val usnUdn = usn.substringBefore("::").trim()
+                val info = fetchDeviceDescription(ip, location, server, usnUdn)
                 if (info != null) {
                     results.add(info)
                     DebugLogStore.info(
                         "SSDP",
                         "Found ${info.friendlyName}",
-                        "ip=${info.ipAddress} apiPort=${info.port} model=${info.modelName}"
+                        "ip=${info.ipAddress} apiPort=${info.port} model=${info.modelName} udn=${info.udn.take(18)}"
                     )
                 } else {
                     DebugLogStore.warn("SSDP", "Ignored non-Bravia device", "ip=$ip server=$server")
@@ -117,13 +119,19 @@ class SsdpDiscoveryScanner(private val context: Context) {
             results
         }
 
-    private fun fetchDeviceDescription(ip: String, locationUrl: String, serverHeader: String): DiscoveredTv? {
+    private fun fetchDeviceDescription(
+        ip: String,
+        locationUrl: String,
+        serverHeader: String,
+        usnFallback: String
+    ): DiscoveredTv? {
         if (locationUrl.isBlank()) {
             return DiscoveredTv(
                 ipAddress = ip,
                 friendlyName = "Sony BRAVIA ($ip)",
                 modelName = "Sony Bravia TV",
-                port = 80
+                port = 80,
+                udn = usnFallback
             )
         }
         return runCatching {
@@ -134,6 +142,7 @@ class SsdpDiscoveryScanner(private val context: Context) {
                 val friendlyName = extractXmlTag(xml, "friendlyName").orEmpty()
                 val modelName = extractXmlTag(xml, "modelName").orEmpty()
                 val manufacturer = extractXmlTag(xml, "manufacturer").orEmpty()
+                val udn = extractXmlTag(xml, "UDN").orEmpty().ifBlank { usnFallback }
                 val baseUrlTag = extractXmlTag(xml, "av:X_ScalarWebAPI_BaseURL")
                     ?: extractXmlTag(xml, "X_ScalarWebAPI_BaseURL")
 
@@ -143,7 +152,8 @@ class SsdpDiscoveryScanner(private val context: Context) {
                     modelName.contains("BRAVIA", ignoreCase = true) ||
                     modelName.contains("XBR", ignoreCase = true) ||
                     modelName.contains("XR-", ignoreCase = true) ||
-                    modelName.contains("KD-", ignoreCase = true)
+                    modelName.contains("KD-", ignoreCase = true) ||
+                    modelName.contains("KDL-", ignoreCase = true)
 
                 if (!hasSonyApi) {
                     return@use null
@@ -166,7 +176,8 @@ class SsdpDiscoveryScanner(private val context: Context) {
                     friendlyName = displayName,
                     modelName = modelName.ifBlank { serverHeader.ifBlank { "Sony Bravia TV" } }.take(40),
                     port = apiPort,
-                    locationUrl = locationUrl
+                    locationUrl = locationUrl,
+                    udn = udn
                 )
             }
         }.getOrNull() ?: DiscoveredTv(
@@ -174,7 +185,8 @@ class SsdpDiscoveryScanner(private val context: Context) {
             friendlyName = "Sony BRAVIA ($ip)",
             modelName = "Sony Bravia TV",
             port = 80,
-            locationUrl = locationUrl
+            locationUrl = locationUrl,
+            udn = usnFallback
         )
     }
 

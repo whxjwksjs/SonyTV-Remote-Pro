@@ -152,7 +152,8 @@ fun TvsScreen(
                                     name = found.friendlyName,
                                     ipAddress = found.ipAddress,
                                     port = found.port,
-                                    modelName = found.modelName
+                                    modelName = found.modelName,
+                                    udn = found.udn
                                 )
                                 showAddDialog = true
                             }
@@ -289,7 +290,8 @@ private fun SavedTvCard(
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(tv.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("${tv.room} · ${tv.ipAddress}:${tv.port}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val modelSuffix = if (tv.modelName.isNotBlank() && !tv.name.contains(tv.modelName, ignoreCase = true)) " · ${tv.modelName}" else ""
+                    Text("${tv.ipAddress}:${tv.port}$modelSuffix", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 IconButton(onClick = onFavorite) {
                     Icon(
