@@ -56,6 +56,8 @@ fun DiagnoseScreen(
     onRescanAndFixIp: () -> Unit,
     onSendWake: () -> Unit,
     onOpenTvs: () -> Unit,
+    onPairPin: () -> Unit,
+    onFixPort80: () -> Unit,
     onCopyLogs: () -> Unit,
     onSaveLogsToUri: (android.net.Uri) -> Unit,
     onBuildExportText: () -> String,
@@ -145,6 +147,8 @@ fun DiagnoseScreen(
                             DiagnosticFixType.SEND_WOL -> onSendWake()
                             DiagnosticFixType.RESCAN_SUBNET -> onRescanAndFixIp()
                             DiagnosticFixType.EDIT_PSK -> onOpenTvs()
+                            DiagnosticFixType.PAIR_PIN -> onPairPin()
+                            DiagnosticFixType.FIX_PORT_80 -> onFixPort80()
                             DiagnosticFixType.RETRY -> onRunDiagnostics()
                         }
                     }

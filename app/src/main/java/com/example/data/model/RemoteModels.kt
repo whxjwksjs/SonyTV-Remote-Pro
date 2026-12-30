@@ -176,6 +176,8 @@ enum class DiagnosticFixType {
     SEND_WOL,
     RESCAN_SUBNET,
     EDIT_PSK,
+    PAIR_PIN,
+    FIX_PORT_80,
     RETRY
 }
 

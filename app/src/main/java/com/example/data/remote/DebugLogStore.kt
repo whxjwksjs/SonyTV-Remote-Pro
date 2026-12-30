@@ -94,13 +94,13 @@ object DebugLogStore {
             appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, SDK ${Build.VERSION.SDK_INT})")
             if (activeTv != null) {
                 appendLine("Active TV: ${activeTv.name} (${activeTv.modelName})")
-                appendLine("Endpoint: ${activeTv.ipAddress}:${activeTv.port} | PSK set: ${activeTv.psk.isNotBlank()} | MAC set: ${activeTv.macAddress.isNotBlank()}")
+                appendLine("Endpoint: ${activeTv.ipAddress}:${activeTv.port} | PSK set: ${activeTv.psk.isNotBlank()} | PIN paired: ${activeTv.authCookie.isNotBlank()} | MAC set: ${activeTv.macAddress.isNotBlank()}")
             } else {
                 appendLine("Active TV: None")
             }
             appendLine("Connection State: $connectionStateName")
             appendLine("Entry Count: ${_entries.value.size}")
-            appendLine("Note: Pre-Shared Keys are redacted for safety.")
+            appendLine("Note: Pre-Shared Keys and auth cookies are redacted for safety.")
             appendLine("======================================")
             appendLine()
         }
@@ -115,9 +115,14 @@ object DebugLogStore {
 
     private fun redactSecrets(input: String): String {
         if (input.isBlank()) return input
-        return input.replace(
-            Regex("(X-Auth-PSK\\s*[:=]\\s*)([^\\s,;\"']+)", RegexOption.IGNORE_CASE),
-            "$1[REDACTED]"
-        )
+        return input
+            .replace(
+                Regex("(X-Auth-PSK\\s*[:=]\\s*)([^\\s,;\"']+)", RegexOption.IGNORE_CASE),
+                "$1[REDACTED]"
+            )
+            .replace(
+                Regex("(auth=)([^\\s,;\"']+)", RegexOption.IGNORE_CASE),
+                "$1[REDACTED]"
+            )
     }
 }

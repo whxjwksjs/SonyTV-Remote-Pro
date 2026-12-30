@@ -5,8 +5,10 @@ import com.example.data.model.BraviaIrcc
 import com.example.data.model.ExternalInputInfo
 import com.example.data.model.InstalledTvApp
 import com.example.data.model.TvStatusSnapshot
+import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -56,6 +58,9 @@ class BraviaApiClient(
         if (tv.psk.isNotBlank()) {
             requestBuilder.header("X-Auth-PSK", tv.psk.trim())
         }
+        if (tv.authCookie.isNotBlank()) {
+            requestBuilder.header("Cookie", "auth=${tv.authCookie.trim()}")
+        }
 
         val start = System.currentTimeMillis()
         try {
@@ -64,10 +69,15 @@ class BraviaApiClient(
                 val bodyStr = response.body?.string().orEmpty()
 
                 if (response.code == 401 || response.code == 403) {
-                    DebugLogStore.error("API", "$servicePath/$method HTTP ${response.code}", "host=${tv.ipAddress}:${tv.port} ${latency}ms PSK rejected")
+                    val hint = when {
+                        tv.psk.isBlank() && tv.authCookie.isBlank() -> "Auth required (no PSK or PIN paired)"
+                        tv.authCookie.isNotBlank() -> "PIN cookie expired or PSK mismatch"
+                        else -> "PSK rejected"
+                    }
+                    DebugLogStore.error("API", "$servicePath/$method HTTP ${response.code}", "host=${tv.ipAddress}:${tv.port} ${latency}ms $hint")
                     return@withContext BraviaResult.AuthError(
                         httpCode = response.code,
-                        message = "Pre-Shared Key rejected (HTTP ${response.code})"
+                        message = "$hint (HTTP ${response.code})"
                     )
                 }
                 if (!response.isSuccessful) {
@@ -383,16 +393,23 @@ class BraviaApiClient(
             if (tv.psk.isNotBlank()) {
                 requestBuilder.header("X-Auth-PSK", tv.psk.trim())
             }
+            if (tv.authCookie.isNotBlank()) {
+                requestBuilder.header("Cookie", "auth=${tv.authCookie.trim()}")
+            }
 
             val start = System.currentTimeMillis()
             try {
                 httpClient.newCall(requestBuilder.build()).execute().use { response ->
                     val latency = System.currentTimeMillis() - start
                     if (response.code == 401 || response.code == 403) {
-                        DebugLogStore.error("IRCC", "HTTP ${response.code} (PSK rejected)", "host=${tv.ipAddress}:${tv.port} ${latency}ms")
+                        DebugLogStore.error("IRCC", "HTTP ${response.code} (auth required)", "host=${tv.ipAddress}:${tv.port} ${latency}ms")
                         return@withContext BraviaResult.AuthError(
                             httpCode = response.code,
-                            message = "Pre-Shared Key rejected (HTTP ${response.code})"
+                            message = if (tv.psk.isBlank() && tv.authCookie.isBlank()) {
+                                "TV requires PSK or PIN pairing (HTTP ${response.code})"
+                            } else {
+                                "Pre-Shared Key or PIN rejected (HTTP ${response.code})"
+                            }
                         )
                     }
                     if (!response.isSuccessful) {
@@ -408,12 +425,127 @@ class BraviaApiClient(
             }
         }
 
+    /**
+     * Probes the best working Sony Bravia IP Control port for an IP (always preferring port 80).
+     * Returns the port if it responds with Sony Bravia JSON or 401/403 auth challenge, else null.
+     */
+    suspend fun probeBestApiPort(ip: String, currentPort: Int): Int? = withContext(Dispatchers.IO) {
+        val candidates = linkedSetOf(80)
+        if (currentPort in 1..65535 && currentPort != 80) candidates.add(currentPort)
+        val probeBody = """{"method":"getPowerStatus","id":1,"params":[],"version":"1.0"}"""
+
+        for (port in candidates) {
+            val req = Request.Builder()
+                .url("http://${ip.trim()}:$port/sony/system")
+                .post(probeBody.toRequestBody(jsonMedia))
+                .header("Content-Type", "application/json")
+                .build()
+            val hit = runCatching {
+                httpClient.newCall(req).execute().use { res ->
+                    val code = res.code
+                    val contentType = res.header("Content-Type").orEmpty()
+                    val isBraviaAuth = code == 401 || code == 403
+                    val isBraviaJson = res.isSuccessful && contentType.contains("json", true)
+                    if (isBraviaAuth || isBraviaJson) {
+                        DebugLogStore.info("API", "Detected Bravia IP Control on port $port", "ip=$ip http=$code")
+                        true
+                    } else {
+                        DebugLogStore.warn("API", "Port $port is not Bravia JSON-RPC", "ip=$ip http=$code ct=$contentType")
+                        false
+                    }
+                }
+            }.getOrDefault(false)
+            if (hit) return@withContext port
+        }
+        null
+    }
+
+    /**
+     * Step 1 of Sony Bravia PIN pairing (Normal authentication):
+     * Calls /sony/accessControl actRegister so the TV displays a 4-digit PIN on screen.
+     */
+    suspend fun requestPinPairing(tv: SavedTvEntity, clientId: String, nickname: String): BraviaResult<String?> =
+        submitActRegister(tv, clientId, nickname, pin = null)
+
+    /**
+     * Step 2 of Sony Bravia PIN pairing:
+     * Submits the 4-digit PIN using HTTP Basic auth and returns the persistent `auth` cookie token.
+     */
+    suspend fun completePinPairing(tv: SavedTvEntity, clientId: String, nickname: String, pin: String): BraviaResult<String?> =
+        submitActRegister(tv, clientId, nickname, pin = pin.trim())
+
+    private suspend fun submitActRegister(
+        tv: SavedTvEntity,
+        clientId: String,
+        nickname: String,
+        pin: String?
+    ): BraviaResult<String?> = withContext(Dispatchers.IO) {
+        val clientObj = JSONObject().apply {
+            put("clientid", clientId)
+            put("nickname", nickname)
+            put("level", "private")
+        }
+        val wolObj = JSONObject().apply {
+            put("value", "yes")
+            put("function", "WOL")
+        }
+        val payload = JSONObject().apply {
+            put("method", "actRegister")
+            put("id", 1)
+            put("version", "1.0")
+            put("params", JSONArray().put(clientObj).put(JSONArray().put(wolObj)))
+        }
+
+        val reqBuilder = Request.Builder()
+            .url("${baseUrl(tv)}/sony/accessControl")
+            .post(payload.toString().toRequestBody(jsonMedia))
+            .header("Content-Type", "application/json")
+
+        if (!pin.isNullOrBlank()) {
+            val encoded = Base64.encodeToString(":$pin".toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+            reqBuilder.header("Authorization", "Basic $encoded")
+        }
+
+        try {
+            httpClient.newCall(reqBuilder.build()).execute().use { response ->
+                val code = response.code
+                val cookies = response.headers("Set-Cookie")
+                val authToken = cookies.firstNotNullOfOrNull { header ->
+                    val part = header.split(";").firstOrNull()?.trim().orEmpty()
+                    if (part.startsWith("auth=")) part.removePrefix("auth=") else null
+                }
+                if (response.isSuccessful) {
+                    DebugLogStore.info("AUTH", "PIN pairing succeeded", "host=${tv.ipAddress}:${tv.port} cookieReceived=${authToken != null}")
+                    return@withContext BraviaResult.Success(authToken)
+                }
+                if (code == 401) {
+                    DebugLogStore.info(
+                        "AUTH",
+                        if (pin == null) "TV displayed PIN challenge (HTTP 401)" else "Entered PIN was rejected (HTTP 401)",
+                        "host=${tv.ipAddress}:${tv.port}"
+                    )
+                    return@withContext BraviaResult.AuthError(
+                        httpCode = 401,
+                        message = if (pin == null) "Enter the 4-digit PIN shown on your TV" else "Wrong PIN — check your TV screen and try again"
+                    )
+                }
+                val detail = "HTTP $code ${response.message}"
+                DebugLogStore.error("AUTH", "PIN pairing failed", "host=${tv.ipAddress}:${tv.port} $detail")
+                BraviaResult.NetworkError(detail)
+            }
+        } catch (e: IOException) {
+            DebugLogStore.error("AUTH", "PIN pairing network error", "host=${tv.ipAddress}:${tv.port} ${e.message}")
+            BraviaResult.NetworkError(e.message ?: "Unable to reach TV for PIN pairing", e)
+        }
+    }
+
     companion object {
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(2500, TimeUnit.MILLISECONDS)
-            .readTimeout(3500, TimeUnit.MILLISECONDS)
-            .writeTimeout(2500, TimeUnit.MILLISECONDS)
-            .retryOnConnectionFailure(false)
+            .connectionPool(ConnectionPool(4, 30, TimeUnit.SECONDS))
+            .connectTimeout(4500, TimeUnit.MILLISECONDS)
+            .readTimeout(6000, TimeUnit.MILLISECONDS)
+            .writeTimeout(4500, TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(true)
             .build()
     }
 }

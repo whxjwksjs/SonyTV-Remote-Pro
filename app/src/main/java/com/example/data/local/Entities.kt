@@ -12,6 +12,7 @@ data class SavedTvEntity(
     val port: Int = 80,
     val macAddress: String = "",
     val psk: String = "",
+    val authCookie: String = "",
     val modelName: String = "Sony Bravia TV",
     val isFavorite: Boolean = false,
     val lastConnectedMs: Long = 0L

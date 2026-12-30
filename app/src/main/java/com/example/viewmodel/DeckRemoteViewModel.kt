@@ -81,6 +81,14 @@ data class DeckUiState(
     val lastPastedText: String = ""
 )
 
+data class PinPairingUiState(
+    val tv: SavedTvEntity? = null,
+    val isLoading: Boolean = false,
+    val awaitingPinEntry: Boolean = false,
+    val message: String = "",
+    val errorMessage: String? = null
+)
+
 class DeckRemoteViewModel(
     application: Application,
     private val container: AppContainer
@@ -98,8 +106,11 @@ class DeckRemoteViewModel(
     private val _voiceState = MutableStateFlow(VoiceUiState())
     private val _feedback = MutableStateFlow<CommandFeedback?>(null)
     private val _lastPastedText = MutableStateFlow("")
+    private val _pinPairing = MutableStateFlow(PinPairingUiState())
+    val pinPairingState: StateFlow<PinPairingUiState> = _pinPairing.asStateFlow()
 
     private var reconnectJob: Job? = null
+    private var consecutiveNetworkFailures = 0
 
     val uiState: StateFlow<DeckUiState> = combine(
         repo.preferences.preferences,
@@ -188,22 +199,29 @@ class DeckRemoteViewModel(
     private fun startAutoReconnectLoop() {
         reconnectJob?.cancel()
         reconnectJob = viewModelScope.launch {
-            var backoffMs = 4000L
+            var backoffMs = 5000L
             while (isActive) {
                 val state = uiState.value
                 val tv = state.activeTv
                 if (tv == null) {
                     _connectionState.value = ConnectionState.NO_TV
-                    delay(3000L)
+                    consecutiveNetworkFailures = 0
+                    delay(4000L)
+                    continue
+                }
+
+                // Do not hammer the TV while waiting for the user to fix PSK/PIN auth.
+                if (_connectionState.value == ConnectionState.AUTH_ERROR) {
+                    delay(20000L)
                     continue
                 }
 
                 if (state.preferences.autoReconnect || _connectionState.value == ConnectionState.CONNECTING) {
                     val connected = refreshTvStatusInternal(tv, silent = true)
-                    backoffMs = if (connected) 6000L else (backoffMs * 1.5).toLong().coerceAtMost(20000L)
+                    backoffMs = if (connected) 8000L else (backoffMs * 1.5).toLong().coerceAtMost(25000L)
                     delay(backoffMs)
                 } else {
-                    delay(5000L)
+                    delay(6000L)
                 }
             }
         }
@@ -211,11 +229,13 @@ class DeckRemoteViewModel(
 
     fun connectToTv(tv: SavedTvEntity) {
         viewModelScope.launch {
+            consecutiveNetworkFailures = 0
             repo.preferences.setActiveTvId(tv.id)
             _connectionState.value = ConnectionState.CONNECTING
-            val ok = refreshTvStatusInternal(tv, silent = false)
+            val effectiveTv = maybeAutoFixPort(tv)
+            val ok = refreshTvStatusInternal(effectiveTv, silent = false)
             if (ok) {
-                showFeedback("Connected to ${tv.name}")
+                showFeedback("Connected to ${effectiveTv.name}")
             }
             BraviaRemoteWidgetProvider.requestUpdateAll(getApplication())
         }
@@ -227,15 +247,29 @@ class DeckRemoteViewModel(
             return
         }
         viewModelScope.launch {
+            consecutiveNetworkFailures = 0
             _connectionState.value = ConnectionState.RECONNECTING
-            val ok = refreshTvStatusInternal(tv, silent = false)
-            if (ok) showFeedback("Reconnected to ${tv.name}")
+            val effectiveTv = maybeAutoFixPort(tv)
+            val ok = refreshTvStatusInternal(effectiveTv, silent = false)
+            if (ok) showFeedback("Reconnected to ${effectiveTv.name}")
         }
+    }
+
+    private suspend fun maybeAutoFixPort(tv: SavedTvEntity): SavedTvEntity {
+        if (tv.port == 80) return tv
+        val bestPort = repo.apiClient.probeBestApiPort(tv.ipAddress, tv.port)
+        if (bestPort != null && bestPort != tv.port) {
+            repo.updateTvPort(tv.id, bestPort)
+            DebugLogStore.info("APP", "Auto-corrected TV port", "${tv.name} ${tv.port} -> $bestPort")
+            return tv.copy(port = bestPort)
+        }
+        return tv
     }
 
     private suspend fun refreshTvStatusInternal(tv: SavedTvEntity, silent: Boolean): Boolean {
         return when (val res = repo.apiClient.fetchSnapshot(tv)) {
             is BraviaResult.Success -> {
+                consecutiveNetworkFailures = 0
                 _statusSnapshot.value = res.data
                 _connectionState.value = if (res.data.isPoweredOn) {
                     ConnectionState.CONNECTED
@@ -252,6 +286,7 @@ class DeckRemoteViewModel(
                 true
             }
             is BraviaResult.AuthError -> {
+                consecutiveNetworkFailures = 0
                 _connectionState.value = ConnectionState.AUTH_ERROR
                 if (!silent) showFeedback(res.message, isError = true)
                 false
@@ -262,12 +297,15 @@ class DeckRemoteViewModel(
                 false
             }
             is BraviaResult.NetworkError -> {
-                _connectionState.value = if (silent && _connectionState.value == ConnectionState.CONNECTED) {
-                    ConnectionState.RECONNECTING
-                } else {
-                    ConnectionState.OFFLINE
+                consecutiveNetworkFailures++
+                // Tolerate brief transient Wi-Fi glitches before dropping to OFFLINE.
+                _connectionState.value = when {
+                    !silent -> ConnectionState.OFFLINE
+                    consecutiveNetworkFailures < 3 && _connectionState.value == ConnectionState.CONNECTED -> ConnectionState.RECONNECTING
+                    consecutiveNetworkFailures < 2 -> ConnectionState.RECONNECTING
+                    else -> ConnectionState.OFFLINE
                 }
-                if (!silent) showFeedback("Cannot reach ${tv.name} at ${tv.ipAddress}", isError = true)
+                if (!silent) showFeedback("Cannot reach ${tv.name} at ${tv.ipAddress}:${tv.port}", isError = true)
                 false
             }
         }
@@ -627,15 +665,19 @@ class DeckRemoteViewModel(
 
     fun saveTv(tv: SavedTvEntity, selectAsActive: Boolean = true) {
         viewModelScope.launch {
-            val id = repo.saveTv(tv)
-            val saved = tv.copy(id = id)
+            val normalizedPort = if (tv.port == 52323 || tv.port == 8069) 80 else tv.port
+            val normalizedTv = tv.copy(port = normalizedPort)
+            val id = repo.saveTv(normalizedTv)
+            val saved = normalizedTv.copy(id = id)
             if (selectAsActive) {
+                consecutiveNetworkFailures = 0
                 repo.preferences.setActiveTvId(id)
                 _connectionState.value = ConnectionState.CONNECTING
-                refreshTvStatusInternal(saved, silent = false)
+                val effective = maybeAutoFixPort(saved)
+                refreshTvStatusInternal(effective, silent = false)
             }
             BraviaRemoteWidgetProvider.requestUpdateAll(getApplication())
-            showFeedback("Saved ${tv.name}")
+            showFeedback("Saved ${saved.name}")
         }
     }
 
@@ -649,6 +691,116 @@ class DeckRemoteViewModel(
 
     fun toggleFavoriteTv(tv: SavedTvEntity) {
         viewModelScope.launch { repo.toggleFavorite(tv) }
+    }
+
+    // ---- Sony Bravia 4-digit PIN Pairing (actRegister) ----
+
+    private fun pairingClientId(tv: SavedTvEntity): String = "DeckRemote:${tv.id.coerceAtLeast(1L)}"
+    private fun pairingNickname(): String = "DeckRemote (${Build.MODEL.take(24)})"
+
+    fun startPinPairing(tv: SavedTvEntity? = uiState.value.activeTv) {
+        val target = tv ?: run {
+            showFeedback("Select a Sony TV first", isError = true)
+            return
+        }
+        viewModelScope.launch {
+            val effective = maybeAutoFixPort(target)
+            _pinPairing.value = PinPairingUiState(
+                tv = effective,
+                isLoading = true,
+                awaitingPinEntry = false,
+                message = "Requesting 4-digit PIN on ${effective.name}…"
+            )
+            when (val res = repo.apiClient.requestPinPairing(effective, pairingClientId(effective), pairingNickname())) {
+                is BraviaResult.Success -> {
+                    val token = res.data
+                    if (!token.isNullOrBlank()) {
+                        repo.updateTvAuthCookie(effective.id, token)
+                        _pinPairing.value = PinPairingUiState()
+                        showFeedback("Paired with ${effective.name}!")
+                        refreshTvStatusInternal(effective.copy(authCookie = token), silent = false)
+                    } else {
+                        _pinPairing.value = PinPairingUiState(
+                            tv = effective,
+                            awaitingPinEntry = true,
+                            message = "Already registered or accepted. You can close this or enter a PIN if shown."
+                        )
+                    }
+                }
+                is BraviaResult.AuthError -> {
+                    _pinPairing.value = PinPairingUiState(
+                        tv = effective,
+                        isLoading = false,
+                        awaitingPinEntry = true,
+                        message = "Check your TV screen and enter the 4-digit PIN code."
+                    )
+                }
+                is BraviaResult.NetworkError -> {
+                    _pinPairing.value = PinPairingUiState(
+                        tv = effective,
+                        isLoading = false,
+                        awaitingPinEntry = false,
+                        errorMessage = "${res.message}. Make sure IP Control Auth is set to 'Normal' or 'Normal and Pre-Shared Key' on the TV."
+                    )
+                }
+                is BraviaResult.ApiError -> {
+                    _pinPairing.value = PinPairingUiState(
+                        tv = effective,
+                        isLoading = false,
+                        errorMessage = res.message
+                    )
+                }
+            }
+        }
+    }
+
+    fun submitPinPairing(pin: String) {
+        val target = _pinPairing.value.tv ?: return
+        val cleanPin = pin.trim()
+        if (cleanPin.length < 4) {
+            _pinPairing.update { it.copy(errorMessage = "Enter all 4 digits shown on the TV.") }
+            return
+        }
+        viewModelScope.launch {
+            _pinPairing.update { it.copy(isLoading = true, errorMessage = null) }
+            when (val res = repo.apiClient.completePinPairing(target, pairingClientId(target), pairingNickname(), cleanPin)) {
+                is BraviaResult.Success -> {
+                    val token = res.data.orEmpty()
+                    if (token.isNotBlank()) {
+                        repo.updateTvAuthCookie(target.id, token)
+                    }
+                    _pinPairing.value = PinPairingUiState()
+                    consecutiveNetworkFailures = 0
+                    showFeedback("Paired with ${target.name}!")
+                    refreshTvStatusInternal(target.copy(authCookie = token.ifBlank { target.authCookie }), silent = false)
+                }
+                is BraviaResult.AuthError -> {
+                    _pinPairing.update { it.copy(isLoading = false, errorMessage = res.message) }
+                }
+                is BraviaResult.NetworkError -> {
+                    _pinPairing.update { it.copy(isLoading = false, errorMessage = res.message) }
+                }
+                is BraviaResult.ApiError -> {
+                    _pinPairing.update { it.copy(isLoading = false, errorMessage = res.message) }
+                }
+            }
+        }
+    }
+
+    fun dismissPinPairing() {
+        _pinPairing.value = PinPairingUiState()
+    }
+
+    fun fixTvPortTo80(tv: SavedTvEntity? = uiState.value.activeTv) {
+        val target = tv ?: return
+        viewModelScope.launch {
+            repo.updateTvPort(target.id, 80)
+            DebugLogStore.info("APP", "Switched TV port to 80", target.name)
+            showFeedback("Switched ${target.name} to port 80")
+            val updated = target.copy(port = 80)
+            refreshTvStatusInternal(updated, silent = false)
+            runDiagnostics()
+        }
     }
 
     // ---- Auto-Troubleshoot ----
@@ -672,15 +824,25 @@ class DeckRemoteViewModel(
             _discoveredTvs.value = found
             _isScanningTvs.value = false
             val active = uiState.value.activeTv
-            if (active != null && found.isNotEmpty()) {
-                val first = found.first()
-                if (first.ipAddress != active.ipAddress) {
-                    repo.updateTvIp(active.id, first.ipAddress)
-                    showFeedback("Updated ${active.name} IP to ${first.ipAddress}")
+            when {
+                found.isEmpty() -> {
+                    showFeedback("No Sony Bravia TV responded on Wi-Fi", isError = true)
                 }
-                runDiagnostics()
-            } else if (found.isEmpty()) {
-                showFeedback("No Sony TV found on this Wi-Fi subnet", isError = true)
+                active != null && found.size == 1 -> {
+                    val match = found.first()
+                    if (match.ipAddress != active.ipAddress) {
+                        repo.updateTvIp(active.id, match.ipAddress)
+                    }
+                    if (match.port != active.port) {
+                        repo.updateTvPort(active.id, match.port)
+                    }
+                    showFeedback("Matched ${match.friendlyName} (${match.ipAddress}:${match.port})")
+                    runDiagnostics()
+                }
+                else -> {
+                    // Multiple Sony TVs found: don't blindly flip the saved TV's IP!
+                    showFeedback("Found ${found.size} Sony TVs — pick the right one in the TVs tab")
+                }
             }
         }
     }

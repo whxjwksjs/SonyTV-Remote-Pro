@@ -71,6 +71,7 @@ fun TvsScreen(
     onDeleteTv: (SavedTvEntity) -> Unit,
     onSelectTv: (SavedTvEntity) -> Unit,
     onWakeTv: (SavedTvEntity) -> Unit,
+    onPairPin: (SavedTvEntity) -> Unit,
     onToggleFavorite: (SavedTvEntity) -> Unit,
     onToggleAutoReconnect: (Boolean) -> Unit,
     onToggleDarkMode: (Boolean) -> Unit,
@@ -178,6 +179,7 @@ fun TvsScreen(
                     isConnected = isConnected,
                     onSelect = { onSelectTv(tv) },
                     onWake = { onWakeTv(tv) },
+                    onPairPin = { onPairPin(tv) },
                     onFavorite = { onToggleFavorite(tv) },
                     onEdit = { editingTv = tv; showAddDialog = true },
                     onDelete = { onDeleteTv(tv) }
@@ -260,6 +262,7 @@ private fun SavedTvCard(
     isConnected: Boolean,
     onSelect: () -> Unit,
     onWake: () -> Unit,
+    onPairPin: () -> Unit,
     onFavorite: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
@@ -302,11 +305,24 @@ private fun SavedTvCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = if (tv.psk.isNotBlank()) "PSK configured" else "No PSK",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                val authStatus = when {
+                    tv.psk.isNotBlank() && tv.authCookie.isNotBlank() -> "PSK + PIN ready"
+                    tv.psk.isNotBlank() -> "PSK configured"
+                    tv.authCookie.isNotBlank() -> "PIN paired"
+                    else -> "Not paired"
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = authStatus,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (tv.psk.isBlank() && tv.authCookie.isBlank()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (tv.authCookie.isBlank() && tv.psk.isBlank()) {
+                        TextButton(onClick = onPairPin, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+                            Text("Pair PIN", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
                 Row {
                     IconButton(onClick = onWake) {
                         Icon(Icons.Rounded.PowerSettingsNew, contentDescription = "Wake TV", tint = MaterialTheme.colorScheme.primary)

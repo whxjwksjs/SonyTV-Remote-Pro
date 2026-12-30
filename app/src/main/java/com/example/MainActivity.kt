@@ -51,6 +51,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.ui.components.PinPairingDialog
 import com.example.ui.components.TextPasteSheet
 import com.example.ui.components.VoiceRemoteSheet
 import com.example.ui.screens.AutomationsScreen
@@ -96,6 +97,7 @@ class MainActivity : ComponentActivity() {
 private fun DeckRemoteRoot(viewModel: DeckRemoteViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val debugLogs by viewModel.debugLogs.collectAsStateWithLifecycle()
+    val pinPairing by viewModel.pinPairingState.collectAsStateWithLifecycle()
     var currentTab by remember { mutableStateOf(DeckDestination.REMOTE) }
     var showVoiceSheet by remember { mutableStateOf(false) }
     var showTextSheet by remember { mutableStateOf(false) }
@@ -227,6 +229,7 @@ private fun DeckRemoteRoot(viewModel: DeckRemoteViewModel) {
                                 currentTab = DeckDestination.REMOTE
                             },
                             onWakeTv = { tv -> viewModel.sendWakeOnLan(tv) },
+                            onPairPin = { tv -> viewModel.startPinPairing(tv) },
                             onToggleFavorite = viewModel::toggleFavoriteTv,
                             onToggleAutoReconnect = viewModel::setAutoReconnect,
                             onToggleDarkMode = viewModel::setDarkMode,
@@ -263,6 +266,8 @@ private fun DeckRemoteRoot(viewModel: DeckRemoteViewModel) {
                             onRescanAndFixIp = viewModel::rescanAndFixIp,
                             onSendWake = { viewModel.sendWakeOnLan() },
                             onOpenTvs = { currentTab = DeckDestination.TVS },
+                            onPairPin = { viewModel.startPinPairing() },
+                            onFixPort80 = { viewModel.fixTvPortTo80() },
                             onCopyLogs = viewModel::copyDebugLogs,
                             onSaveLogsToUri = viewModel::saveDebugLogsToUri,
                             onBuildExportText = viewModel::buildDebugLogExport,
@@ -273,6 +278,15 @@ private fun DeckRemoteRoot(viewModel: DeckRemoteViewModel) {
                 }
             }
         }
+    }
+
+    if (pinPairing.tv != null) {
+        PinPairingDialog(
+            state = pinPairing,
+            onSubmitPin = viewModel::submitPinPairing,
+            onRetry = { viewModel.startPinPairing(pinPairing.tv) },
+            onDismiss = viewModel::dismissPinPairing
+        )
     }
 
     if (showVoiceSheet) {

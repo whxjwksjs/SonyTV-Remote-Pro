@@ -65,6 +65,10 @@ class DeckRepository(
 
     suspend fun updateTvIp(id: Long, newIp: String) = tvDao.updateIp(id, newIp)
 
+    suspend fun updateTvPort(id: Long, newPort: Int) = tvDao.updatePort(id, newPort)
+
+    suspend fun updateTvAuthCookie(id: Long, cookie: String) = tvDao.updateAuthCookie(id, cookie)
+
     suspend fun toggleFavorite(tv: SavedTvEntity) = tvDao.setFavorite(tv.id, !tv.isFavorite)
 
     suspend fun saveAutomation(automation: AutomationEntity): Long =

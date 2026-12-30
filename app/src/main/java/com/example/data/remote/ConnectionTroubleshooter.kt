@@ -89,19 +89,23 @@ class ConnectionTroubleshooter(
             DebugLogStore.info("DIAG", "TCP reachability ${status.name}", "${tcpLatency}ms")
         }
 
-        // Step 3: Sony Bravia API Endpoint Check
-        steps[2] = steps[2].copy(status = DiagnosticStatus.RUNNING, detail = "Querying /sony/system…")
+        // Step 3: Sony Bravia API Endpoint Check (always warn/fix if port != 80 and port 80 responds!)
+        steps[2] = steps[2].copy(status = DiagnosticStatus.RUNNING, detail = "Querying /sony/system on port ${tv.port}…")
         onProgress(steps.toList())
         val powerRes = apiClient.getPowerStatus(tv)
         when (powerRes) {
             is BraviaResult.Success -> {
                 steps[2] = steps[2].copy(
                     status = DiagnosticStatus.PASS,
-                    detail = "Bravia JSON-RPC endpoint responded in ${powerRes.latencyMs} ms"
+                    detail = "Bravia JSON-RPC endpoint responded on port ${tv.port} in ${powerRes.latencyMs} ms"
                 )
                 steps[3] = steps[3].copy(
                     status = DiagnosticStatus.PASS,
-                    detail = if (tv.psk.isNotBlank()) "Pre-Shared Key accepted." else "TV allowed unauthenticated access."
+                    detail = when {
+                        tv.psk.isNotBlank() -> "Pre-Shared Key accepted."
+                        tv.authCookie.isNotBlank() -> "TV PIN pairing cookie accepted."
+                        else -> "TV allowed access."
+                    }
                 )
                 val isOn = powerRes.data
                 steps[4] = if (isOn) {
@@ -120,18 +124,26 @@ class ConnectionTroubleshooter(
                 }
             }
             is BraviaResult.AuthError -> {
+                val wrongPort = tv.port != 80 && apiClient.probeBestApiPort(tv.ipAddress, tv.port) == 80
                 steps[2] = steps[2].copy(
-                    status = DiagnosticStatus.PASS,
-                    detail = "Sony Bravia API detected on port ${tv.port}."
+                    status = if (wrongPort) DiagnosticStatus.WARN else DiagnosticStatus.PASS,
+                    detail = if (wrongPort) {
+                        "Port ${tv.port} is a UPnP port; Sony IP Control is also on port 80."
+                    } else {
+                        "Sony Bravia API detected on port ${tv.port}."
+                    },
+                    recommendation = if (wrongPort) "Switch this TV to port 80 for reliable commands." else "",
+                    fixActionLabel = if (wrongPort) "Use Port 80" else null,
+                    fixActionType = if (wrongPort) DiagnosticFixType.FIX_PORT_80 else null
                 )
                 steps[3] = steps[3].copy(
                     status = DiagnosticStatus.FAIL,
                     detail = powerRes.message,
-                    recommendation = "On your Sony TV go to: Settings → Network & Internet → Home Network → IP Control → Authentication → Normal and Pre-Shared Key. Then enter the exact same PSK here.",
-                    fixActionLabel = "Update PSK",
-                    fixActionType = DiagnosticFixType.EDIT_PSK
+                    recommendation = "Sony Bravia TVs require either (1) a 4-digit TV PIN pairing (works out of the box with Normal Auth), OR (2) matching your TV's Pre-Shared Key under Settings → Network → Home Network → IP Control.",
+                    fixActionLabel = "Pair with TV PIN",
+                    fixActionType = DiagnosticFixType.PAIR_PIN
                 )
-                steps[4] = steps[4].copy(status = DiagnosticStatus.PENDING, detail = "Blocked by PSK auth error")
+                steps[4] = steps[4].copy(status = DiagnosticStatus.PENDING, detail = "Blocked until PSK or PIN paired")
             }
             is BraviaResult.ApiError -> {
                 steps[2] = steps[2].copy(
@@ -139,16 +151,32 @@ class ConnectionTroubleshooter(
                     detail = "API returned error ${powerRes.code}: ${powerRes.message}",
                     recommendation = "Ensure Remote Start & IP Control are enabled in Sony TV Home Network settings."
                 )
-                steps[3] = steps[3].copy(status = DiagnosticStatus.WARN, detail = "Unable to verify PSK.")
+                steps[3] = steps[3].copy(status = DiagnosticStatus.WARN, detail = "Unable to verify auth.")
             }
             is BraviaResult.NetworkError -> {
-                steps[2] = steps[2].copy(
-                    status = DiagnosticStatus.FAIL,
-                    detail = powerRes.message,
-                    recommendation = "Confirm this IP belongs to a Sony Bravia TV with IP Control enabled.",
-                    fixActionLabel = "Rescan Wi-Fi",
-                    fixActionType = DiagnosticFixType.RESCAN_SUBNET
-                )
+                val bestPort = apiClient.probeBestApiPort(tv.ipAddress, tv.port)
+                if (bestPort != null && bestPort != tv.port) {
+                    steps[2] = steps[2].copy(
+                        status = DiagnosticStatus.FAIL,
+                        detail = "Port ${tv.port} returned ${powerRes.message}, but Sony Bravia API is on port $bestPort!",
+                        recommendation = "Switch to port $bestPort (your TV's real IP Control port).",
+                        fixActionLabel = "Switch to Port $bestPort",
+                        fixActionType = DiagnosticFixType.FIX_PORT_80
+                    )
+                } else {
+                    val isWrongDevice = powerRes.message.contains("415") || powerRes.message.contains("404")
+                    steps[2] = steps[2].copy(
+                        status = DiagnosticStatus.FAIL,
+                        detail = powerRes.message,
+                        recommendation = if (isWrongDevice) {
+                            "This IP/port does not look like a Sony Bravia IP Control endpoint (likely a Roku, MediaRenderer, or UPnP port like 52323/8069). Rescan Wi-Fi or verify the TV's IP in TV Settings → Network."
+                        } else {
+                            "Confirm this IP belongs to a Sony Bravia TV with IP Control enabled."
+                        },
+                        fixActionLabel = if (tv.port != 80) "Try Port 80" else "Rescan Wi-Fi",
+                        fixActionType = if (tv.port != 80) DiagnosticFixType.FIX_PORT_80 else DiagnosticFixType.RESCAN_SUBNET
+                    )
+                }
             }
         }
         onProgress(steps.toList())
