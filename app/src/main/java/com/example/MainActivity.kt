@@ -209,6 +209,7 @@ private fun DeckRemoteRoot(viewModel: DeckRemoteViewModel) {
                             onNavModeChange = viewModel::setNavMode,
                             onDensityChange = viewModel::setControlDensity,
                             onToggleFitOneScreen = viewModel::setFitOneScreen,
+                            onRemoteStyleChange = viewModel::setRemoteStyle,
                             onPowerToggle = viewModel::togglePower,
                             onIrcc = viewModel::sendIrcc,
                             onSetVolume = viewModel::setVolumeDirect,

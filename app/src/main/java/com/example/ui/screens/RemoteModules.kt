@@ -370,11 +370,26 @@ fun OptionsAndColorKeysModule(scale: Float, onIrcc: (BraviaIrcc) -> Unit) {
             TactileRemoteButton(onClick = { onIrcc(BraviaIrcc.EXIT) }, label = "Exit", minHeight = h, modifier = Modifier.weight(1f))
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TactileRemoteButton(onClick = { onIrcc(BraviaIrcc.SETTINGS) }, label = "Settings", minHeight = h, modifier = Modifier.weight(1f))
+            TactileRemoteButton(onClick = { onIrcc(BraviaIrcc.HELP) }, label = "Help", minHeight = h, modifier = Modifier.weight(1f))
+            TactileRemoteButton(onClick = { onIrcc(BraviaIrcc.SYNC_MENU) }, label = "Sync Menu", minHeight = h, modifier = Modifier.weight(1f))
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TactileRemoteButton(onClick = { onIrcc(BraviaIrcc.DISCOVER) }, label = "Discover", minHeight = h, modifier = Modifier.weight(1f))
+            TactileRemoteButton(onClick = { onIrcc(BraviaIrcc.I_MANUAL) }, label = "i-Manual", minHeight = h, modifier = Modifier.weight(1f))
+            TactileRemoteButton(onClick = { onIrcc(BraviaIrcc.FOOTBALL) }, label = "Football", minHeight = h, modifier = Modifier.weight(1f))
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TactileRemoteButton(onClick = { onIrcc(BraviaIrcc.REC) }, label = "REC", contentColor = PowerRed, borderColor = PowerRed.copy(alpha = 0.5f), minHeight = h, modifier = Modifier.weight(1f))
+            TactileRemoteButton(onClick = { onIrcc(BraviaIrcc.DVR) }, label = "DVR", minHeight = h, modifier = Modifier.weight(1f))
+            TactileRemoteButton(onClick = { onIrcc(BraviaIrcc.APPS) }, label = "Apps", minHeight = h, modifier = Modifier.weight(1f))
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val colors = listOf(
-                Triple(BraviaIrcc.RED, "R", KeyRed),
-                Triple(BraviaIrcc.GREEN, "G", KeyGreen),
                 Triple(BraviaIrcc.YELLOW, "Y", KeyYellow),
-                Triple(BraviaIrcc.BLUE, "B", KeyBlue)
+                Triple(BraviaIrcc.BLUE, "B", KeyBlue),
+                Triple(BraviaIrcc.RED, "R", KeyRed),
+                Triple(BraviaIrcc.GREEN, "G", KeyGreen)
             )
             colors.forEach { (ircc, lbl, color) ->
                 TactileRemoteButton(

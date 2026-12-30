@@ -156,6 +156,35 @@ class BraviaApiClient(
         }
     }
 
+    /**
+     * Queries `/sony/system` `getRemoteControllerInfo` so DeckRemote uses each TV's exact
+     * model-specific IRCC Base64 command codes (supports both older KDL and newer XBR Android TVs).
+     */
+    suspend fun getRemoteControllerInfo(tv: SavedTvEntity): BraviaResult<Map<String, String>> {
+        val res = postJsonRpc(tv, "/sony/system", "getRemoteControllerInfo")
+        return when (res) {
+            is BraviaResult.Success -> {
+                val map = mutableMapOf<String, String>()
+                val list = res.data.optJSONArray("result")?.optJSONArray(1)
+                if (list != null) {
+                    for (i in 0 until list.length()) {
+                        val obj = list.optJSONObject(i) ?: continue
+                        val name = obj.optString("name").trim()
+                        val value = obj.optString("value").trim()
+                        if (name.isNotBlank() && value.isNotBlank()) {
+                            map[name.lowercase()] = value
+                        }
+                    }
+                }
+                DebugLogStore.info("API", "Loaded TV remote codes", "host=${tv.ipAddress} count=${map.size}")
+                BraviaResult.Success(map, res.latencyMs)
+            }
+            is BraviaResult.AuthError -> res
+            is BraviaResult.NetworkError -> res
+            is BraviaResult.ApiError -> res
+        }
+    }
+
     suspend fun getVolumeInfo(tv: SavedTvEntity): BraviaResult<Triple<Int, Int, Boolean>> {
         val res = postJsonRpc(tv, "/sony/audio", "getVolumeInformation")
         return when (res) {

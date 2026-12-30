@@ -42,6 +42,7 @@ import com.example.data.model.ConnectionState
 import com.example.data.model.ControlDensity
 import com.example.data.model.NavMode
 import com.example.data.model.RemoteModuleType
+import com.example.data.model.RemoteStyle
 import com.example.ui.components.ConnectionStatusPill
 import com.example.ui.components.EditableModuleCard
 import com.example.viewmodel.DeckUiState
@@ -60,6 +61,7 @@ fun RemoteScreen(
     onNavModeChange: (NavMode) -> Unit,
     onDensityChange: (ControlDensity) -> Unit,
     onToggleFitOneScreen: (Boolean) -> Unit,
+    onRemoteStyleChange: (RemoteStyle) -> Unit,
     onPowerToggle: () -> Unit,
     onIrcc: (BraviaIrcc) -> Unit,
     onSetVolume: (Int) -> Unit,
@@ -69,6 +71,8 @@ fun RemoteScreen(
     modifier: Modifier = Modifier
 ) {
     val scale = uiState.preferences.controlDensity.scaleFactor
+    val currentStyle = uiState.preferences.remoteStyle
+    val isTvPoweredOn = uiState.statusSnapshot.isPoweredOn && uiState.connectionState == ConnectionState.CONNECTED
     val modules = uiState.modules.ifEmpty {
         RemoteModuleType.entries.map {
             RemoteModuleEntity(it.name, it.defaultOrder, it.defaultVisible)
@@ -97,16 +101,16 @@ fun RemoteScreen(
                 modifier = Modifier.weight(1f)
             )
             IconButton(
-                onClick = { onToggleFitOneScreen(!uiState.preferences.fitOneScreen) },
+                onClick = { onToggleFitOneScreen(currentStyle != RemoteStyle.FIT_ONE) },
                 modifier = Modifier.testTag("btn_toggle_fit_screen")
             ) {
                 Icon(
-                    imageVector = if (uiState.preferences.fitOneScreen) Icons.Rounded.ViewStream else Icons.Rounded.FitScreen,
-                    contentDescription = if (uiState.preferences.fitOneScreen) "Switch to scrollable remote" else "Fit all controls on screen",
-                    tint = if (uiState.preferences.fitOneScreen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    imageVector = if (currentStyle == RemoteStyle.FIT_ONE) Icons.Rounded.ViewStream else Icons.Rounded.FitScreen,
+                    contentDescription = if (currentStyle == RemoteStyle.FIT_ONE) "Switch to scrollable remote" else "Fit all controls on screen",
+                    tint = if (currentStyle == RemoteStyle.FIT_ONE) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            if (!uiState.preferences.fitOneScreen) {
+            if (currentStyle == RemoteStyle.MODULAR) {
                 IconButton(
                     onClick = onToggleEditLayout,
                     modifier = Modifier.testTag("btn_edit_layout")
@@ -120,22 +124,79 @@ fun RemoteScreen(
             }
         }
 
-        if (uiState.preferences.fitOneScreen) {
-            FitScreenRemoteContent(
-                isPoweredOn = uiState.statusSnapshot.isPoweredOn && uiState.connectionState == ConnectionState.CONNECTED,
-                isMuted = uiState.statusSnapshot.isMuted,
-                navMode = uiState.preferences.navMode,
-                onNavModeChange = onNavModeChange,
-                onPowerToggle = onPowerToggle,
-                onOpenVoice = onOpenVoice,
-                onOpenText = onOpenTextPaste,
-                onPasteQuick = onPasteAndSendQuick,
-                onIrcc = onIrcc,
-                onSwitchInputUri = onSwitchInputUri,
-                onLaunchApp = onLaunchApp,
-                modifier = Modifier.weight(1f)
-            )
-            return@Column
+        // Quick Remote Style Switcher: Modular / One Screen / X800H / Classic W630B
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            RemoteStyle.entries.forEach { style ->
+                FilterChip(
+                    selected = currentStyle == style,
+                    onClick = { onRemoteStyleChange(style) },
+                    label = { Text(style.label, style = MaterialTheme.typography.labelMedium) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                        selectedLabelColor = MaterialTheme.colorScheme.primary
+                    ),
+                    modifier = Modifier.testTag("chip_remote_style_${style.name.lowercase()}")
+                )
+            }
+        }
+
+        when (currentStyle) {
+            RemoteStyle.FIT_ONE -> {
+                FitScreenRemoteContent(
+                    isPoweredOn = isTvPoweredOn,
+                    isMuted = uiState.statusSnapshot.isMuted,
+                    navMode = uiState.preferences.navMode,
+                    onNavModeChange = onNavModeChange,
+                    onPowerToggle = onPowerToggle,
+                    onOpenVoice = onOpenVoice,
+                    onOpenText = onOpenTextPaste,
+                    onPasteQuick = onPasteAndSendQuick,
+                    onIrcc = onIrcc,
+                    onSwitchInputUri = onSwitchInputUri,
+                    onLaunchApp = onLaunchApp,
+                    modifier = Modifier.weight(1f)
+                )
+                return@Column
+            }
+            RemoteStyle.X800H -> {
+                X800hRemoteContent(
+                    isPoweredOn = isTvPoweredOn,
+                    isMuted = uiState.statusSnapshot.isMuted,
+                    navMode = uiState.preferences.navMode,
+                    onNavModeChange = onNavModeChange,
+                    onPowerToggle = onPowerToggle,
+                    onOpenVoice = onOpenVoice,
+                    onOpenText = onOpenTextPaste,
+                    onPasteQuick = onPasteAndSendQuick,
+                    onIrcc = onIrcc,
+                    onLaunchApp = onLaunchApp,
+                    modifier = Modifier.weight(1f)
+                )
+                return@Column
+            }
+            RemoteStyle.CLASSIC_W630B -> {
+                ClassicBraviaRemoteContent(
+                    isPoweredOn = isTvPoweredOn,
+                    isMuted = uiState.statusSnapshot.isMuted,
+                    navMode = uiState.preferences.navMode,
+                    onNavModeChange = onNavModeChange,
+                    onPowerToggle = onPowerToggle,
+                    onOpenVoice = onOpenVoice,
+                    onOpenText = onOpenTextPaste,
+                    onPasteQuick = onPasteAndSendQuick,
+                    onIrcc = onIrcc,
+                    onLaunchApp = onLaunchApp,
+                    modifier = Modifier.weight(1f)
+                )
+                return@Column
+            }
+            RemoteStyle.MODULAR -> Unit
         }
 
         AnimatedVisibility(visible = uiState.isEditLayoutMode) {

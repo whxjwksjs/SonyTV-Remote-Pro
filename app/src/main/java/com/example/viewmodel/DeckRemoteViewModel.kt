@@ -29,6 +29,7 @@ import com.example.data.model.DiscoveredTv
 import com.example.data.model.ExternalInputInfo
 import com.example.data.model.NavMode
 import com.example.data.model.RemoteModuleType
+import com.example.data.model.RemoteStyle
 import com.example.data.model.TvStatusSnapshot
 import com.example.data.model.WidgetAction
 import com.example.data.model.WidgetThemeStyle
@@ -114,6 +115,7 @@ class DeckRemoteViewModel(
     private var reconnectJob: Job? = null
     private var consecutiveNetworkFailures = 0
     private var lastAutoRelocateMs = 0L
+    private val tvIrccOverrides = mutableMapOf<Long, Map<String, String>>()
 
     val uiState: StateFlow<DeckUiState> = combine(
         repo.preferences.preferences,
@@ -292,6 +294,12 @@ class DeckRemoteViewModel(
                             DebugLogStore.info("APP", "Auto-saved TV MAC address", "${tv.name} -> ${details.data.second}")
                         }
                     }
+                    if (!tvIrccOverrides.containsKey(tv.id)) {
+                        val codesRes = repo.apiClient.getRemoteControllerInfo(tv)
+                        if (codesRes is BraviaResult.Success && codesRes.data.isNotEmpty()) {
+                            tvIrccOverrides[tv.id] = codesRes.data
+                        }
+                    }
                     val inputsRes = repo.apiClient.getExternalInputs(tv)
                     if (inputsRes is BraviaResult.Success) {
                         _externalInputs.value = inputsRes.data
@@ -385,6 +393,15 @@ class DeckRemoteViewModel(
 
     // ---- Remote Commands ----
 
+    private fun resolveIrccCode(tvId: Long, ircc: BraviaIrcc): String {
+        val overrides = tvIrccOverrides[tvId] ?: return ircc.code
+        for (name in ircc.apiNames) {
+            val found = overrides[name.lowercase()]
+            if (!found.isNullOrBlank()) return found
+        }
+        return ircc.code
+    }
+
     fun sendIrcc(ircc: BraviaIrcc) {
         triggerHaptic()
         val tv = uiState.value.activeTv ?: run {
@@ -392,7 +409,8 @@ class DeckRemoteViewModel(
             return
         }
         viewModelScope.launch {
-            when (val res = repo.apiClient.sendIrcc(tv, ircc)) {
+            val code = resolveIrccCode(tv.id, ircc)
+            when (val res = repo.apiClient.sendIrccCode(tv, code)) {
                 is BraviaResult.Success -> {
                     _connectionState.value = ConnectionState.CONNECTED
                     if (ircc == BraviaIrcc.VOLUME_UP) {
@@ -710,30 +728,9 @@ class DeckRemoteViewModel(
         viewModelScope.launch { repo.preferences.setFitOneScreen(enabled) }
     }
 
-
-    fun exportSettingsBackup(uri: Uri) {
-        viewModelScope.launch {
-            runCatching {
-                val contents = repo.preferences.exportSettingsBackup()
-                getApplication<Application>().contentResolver.openOutputStream(uri)?.use {
-                    it.write(contents.toByteArray(Charsets.UTF_8))
-                } ?: error("Couldn't open the backup file for writing.")
-            }.onSuccess { showFeedback("Settings backup exported") }
-             .onFailure { showFeedback("Backup export failed: ${it.message ?: "unknown error"}", isError = true) }
-        }
-    }
-
-    fun importSettingsBackup(uri: Uri) {
-        viewModelScope.launch {
-            runCatching {
-                val contents = getApplication<Application>().contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                    ?: error("Couldn't open that backup file.")
-                repo.preferences.importSettingsBackup(contents).also { restored ->
-                    if (!restored) error("That backup is invalid or uses an unsupported version.")
-                }
-            }.onSuccess { showFeedback("Settings restored") }
-             .onFailure { showFeedback("Import failed: ${it.message ?: "unknown error"}", isError = true) }
-        }
+    fun setRemoteStyle(style: RemoteStyle) {
+        triggerHaptic()
+        viewModelScope.launch { repo.preferences.setRemoteStyle(style) }
     }
 
     fun setDarkMode(enabled: Boolean) {

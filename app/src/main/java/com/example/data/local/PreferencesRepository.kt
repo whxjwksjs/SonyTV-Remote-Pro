@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.ControlDensity
 import com.example.data.model.NavMode
+import com.example.data.model.RemoteStyle
 import com.example.data.model.WidgetAction
 import com.example.data.model.WidgetThemeStyle
 import kotlinx.coroutines.flow.Flow
@@ -25,6 +26,7 @@ data class UserPreferences(
     val navMode: NavMode = NavMode.DPAD,
     val controlDensity: ControlDensity = ControlDensity.STANDARD,
     val fitOneScreen: Boolean = false,
+    val remoteStyle: RemoteStyle = RemoteStyle.MODULAR,
     val activeTvId: Long = -1L,
     val clipboardHistory: List<String> = emptyList(),
     val widgetTvId: Long = -1L,
@@ -46,6 +48,7 @@ class PreferencesRepository(private val context: Context) {
         val NAV_MODE = stringPreferencesKey("nav_mode")
         val CONTROL_DENSITY = stringPreferencesKey("control_density")
         val FIT_ONE_SCREEN = booleanPreferencesKey("fit_one_screen")
+        val REMOTE_STYLE = stringPreferencesKey("remote_style")
         val ACTIVE_TV_ID = longPreferencesKey("active_tv_id")
         val CLIPBOARD_HISTORY = stringPreferencesKey("clipboard_history")
         val WIDGET_TV_ID = longPreferencesKey("widget_tv_id")
@@ -74,13 +77,24 @@ class PreferencesRepository(private val context: Context) {
             ?.filter { it.isNotBlank() }
             ?: emptyList()
 
+        val fitLegacy = prefs[Keys.FIT_ONE_SCREEN] ?: false
+        val styleRaw = prefs[Keys.REMOTE_STYLE]
+        val remoteStyle = if (styleRaw != null) {
+            runCatching { RemoteStyle.valueOf(styleRaw) }.getOrDefault(RemoteStyle.MODULAR)
+        } else if (fitLegacy) {
+            RemoteStyle.FIT_ONE
+        } else {
+            RemoteStyle.MODULAR
+        }
+
         UserPreferences(
             darkMode = prefs[Keys.DARK_MODE] ?: true,
             autoReconnect = prefs[Keys.AUTO_RECONNECT] ?: true,
             hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
             navMode = nav,
             controlDensity = density,
-            fitOneScreen = prefs[Keys.FIT_ONE_SCREEN] ?: false,
+            fitOneScreen = remoteStyle == RemoteStyle.FIT_ONE,
+            remoteStyle = remoteStyle,
             activeTvId = prefs[Keys.ACTIVE_TV_ID] ?: -1L,
             clipboardHistory = history,
             widgetTvId = prefs[Keys.WIDGET_TV_ID] ?: -1L,
@@ -112,7 +126,17 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun setFitOneScreen(enabled: Boolean) {
-        context.deckDataStore.edit { it[Keys.FIT_ONE_SCREEN] = enabled }
+        context.deckDataStore.edit {
+            it[Keys.FIT_ONE_SCREEN] = enabled
+            it[Keys.REMOTE_STYLE] = if (enabled) RemoteStyle.FIT_ONE.name else RemoteStyle.MODULAR.name
+        }
+    }
+
+    suspend fun setRemoteStyle(style: RemoteStyle) {
+        context.deckDataStore.edit {
+            it[Keys.REMOTE_STYLE] = style.name
+            it[Keys.FIT_ONE_SCREEN] = (style == RemoteStyle.FIT_ONE)
+        }
     }
 
     suspend fun setActiveTvId(id: Long) {
