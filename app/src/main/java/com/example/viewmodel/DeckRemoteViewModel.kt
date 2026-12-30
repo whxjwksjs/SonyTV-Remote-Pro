@@ -733,6 +733,31 @@ class DeckRemoteViewModel(
         viewModelScope.launch { repo.preferences.setRemoteStyle(style) }
     }
 
+    fun exportSettingsBackup(uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                val contents = repo.preferences.exportSettingsBackup()
+                getApplication<Application>().contentResolver.openOutputStream(uri)?.use {
+                    it.write(contents.toByteArray(Charsets.UTF_8))
+                } ?: error("Couldn't open the backup file for writing.")
+            }.onSuccess { showFeedback("Settings backup exported") }
+             .onFailure { showFeedback("Backup export failed: ${it.message ?: "unknown error"}", isError = true) }
+        }
+    }
+
+    fun importSettingsBackup(uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                val contents = getApplication<Application>().contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    ?: error("Couldn't open that backup file.")
+                repo.preferences.importSettingsBackup(contents).also { restored ->
+                    if (!restored) error("That backup is invalid or uses an unsupported version.")
+                }
+            }.onSuccess { showFeedback("Settings restored") }
+             .onFailure { showFeedback("Import failed: ${it.message ?: "unknown error"}", isError = true) }
+        }
+    }
+
     fun setDarkMode(enabled: Boolean) {
         viewModelScope.launch { repo.preferences.setDarkMode(enabled) }
     }

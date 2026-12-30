@@ -173,6 +173,7 @@ class PreferencesRepository(private val context: Context) {
                 .put("navMode", p.navMode.name)
                 .put("controlDensity", p.controlDensity.name)
                 .put("fitOneScreen", p.fitOneScreen)
+                .put("remoteStyle", p.remoteStyle.name)
                 .put("widgetTheme", p.widgetTheme.name)
                 .put("widgetButtons", JSONArray(p.widgetButtons.map { it.id }))
                 .put("clipboardHistory", JSONArray(p.clipboardHistory)))
@@ -189,6 +190,13 @@ class PreferencesRepository(private val context: Context) {
             val nav = runCatching { NavMode.valueOf(s.optString("navMode", NavMode.DPAD.name)) }.getOrDefault(NavMode.DPAD)
             val density = runCatching { ControlDensity.valueOf(s.optString("controlDensity", ControlDensity.STANDARD.name)) }.getOrDefault(ControlDensity.STANDARD)
             val theme = runCatching { WidgetThemeStyle.valueOf(s.optString("widgetTheme", WidgetThemeStyle.OBSIDIAN.name)) }.getOrDefault(WidgetThemeStyle.OBSIDIAN)
+            val fitOneScreen = s.optBoolean("fitOneScreen", false)
+            val remoteStyle = if (s.has("remoteStyle")) {
+                runCatching { RemoteStyle.valueOf(s.optString("remoteStyle")) }
+                    .getOrDefault(if (fitOneScreen) RemoteStyle.FIT_ONE else RemoteStyle.MODULAR)
+            } else {
+                if (fitOneScreen) RemoteStyle.FIT_ONE else RemoteStyle.MODULAR
+            }
             val defaultButtons = listOf(WidgetAction.POWER, WidgetAction.MUTE, WidgetAction.VOL_DOWN, WidgetAction.VOL_UP)
             val buttonsJson = s.optJSONArray("widgetButtons")
             val buttons = if (buttonsJson == null) defaultButtons else
@@ -204,10 +212,11 @@ class PreferencesRepository(private val context: Context) {
                 prefs[Keys.HAPTICS_ENABLED] = s.optBoolean("hapticsEnabled", true)
                 prefs[Keys.NAV_MODE] = nav.name
                 prefs[Keys.CONTROL_DENSITY] = density.name
-                prefs[Keys.FIT_ONE_SCREEN] = s.optBoolean("fitOneScreen", false)
+                prefs[Keys.FIT_ONE_SCREEN] = (remoteStyle == RemoteStyle.FIT_ONE)
+                prefs[Keys.REMOTE_STYLE] = remoteStyle.name
                 prefs[Keys.WIDGET_THEME] = theme.name
                 prefs[Keys.WIDGET_BUTTONS] = buttons.joinToString(",") { it.id }
-                prefs[Keys.CLIPBOARD_HISTORY] = history.joinToString("\\u001F")
+                prefs[Keys.CLIPBOARD_HISTORY] = history.joinToString("\u001F")
             }
         }.isSuccess
     }
