@@ -13,6 +13,8 @@ import com.example.data.model.WidgetThemeStyle
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
 
 private val Context.deckDataStore by preferencesDataStore(name = "deck_remote_prefs")
 
@@ -128,6 +130,62 @@ class PreferencesRepository(private val context: Context) {
             val updated = (listOf(trimmed) + current).take(8)
             prefs[Keys.CLIPBOARD_HISTORY] = updated.joinToString("\u001F")
         }
+    }
+
+    /**
+     * Portable settings-only backup. TV credentials and saved device records are deliberately
+     * excluded so a backup file never contains PSKs, PIN cookies, or network credentials.
+     */
+    suspend fun exportSettingsBackup(): String {
+        val p = getSnapshot()
+        val json = JSONObject()
+            .put("format", "deckremote-settings")
+            .put("schemaVersion", 1)
+            .put("createdAt", System.currentTimeMillis())
+            .put("settings", JSONObject()
+                .put("darkMode", p.darkMode)
+                .put("autoReconnect", p.autoReconnect)
+                .put("hapticsEnabled", p.hapticsEnabled)
+                .put("navMode", p.navMode.name)
+                .put("controlDensity", p.controlDensity.name)
+                .put("fitOneScreen", p.fitOneScreen)
+                .put("widgetTheme", p.widgetTheme.name)
+                .put("widgetButtons", JSONArray(p.widgetButtons.map { it.id }))
+                .put("clipboardHistory", JSONArray(p.clipboardHistory)))
+        return json.toString(2)
+    }
+
+    suspend fun importSettingsBackup(contents: String): Boolean {
+        return runCatching {
+            val root = JSONObject(contents)
+            require(root.optString("format") == "deckremote-settings") { "This isn't a DeckRemote settings backup." }
+            val version = root.optInt("schemaVersion", 0)
+            require(version in 1..1) { "This backup version isn't supported." }
+            val s = root.getJSONObject("settings")
+            val nav = runCatching { NavMode.valueOf(s.optString("navMode", NavMode.DPAD.name)) }.getOrDefault(NavMode.DPAD)
+            val density = runCatching { ControlDensity.valueOf(s.optString("controlDensity", ControlDensity.STANDARD.name)) }.getOrDefault(ControlDensity.STANDARD)
+            val theme = runCatching { WidgetThemeStyle.valueOf(s.optString("widgetTheme", WidgetThemeStyle.OBSIDIAN.name)) }.getOrDefault(WidgetThemeStyle.OBSIDIAN)
+            val defaultButtons = listOf(WidgetAction.POWER, WidgetAction.MUTE, WidgetAction.VOL_DOWN, WidgetAction.VOL_UP)
+            val buttonsJson = s.optJSONArray("widgetButtons")
+            val buttons = if (buttonsJson == null) defaultButtons else
+                (0 until buttonsJson.length()).mapNotNull { WidgetAction.fromId(buttonsJson.optString(it)) }
+                    .take(4).takeIf { it.size == 4 } ?: defaultButtons
+            val historyJson = s.optJSONArray("clipboardHistory")
+            val history = if (historyJson == null) emptyList() else
+                (0 until historyJson.length()).map { historyJson.optString(it) }.filter { it.isNotBlank() }.take(8)
+
+            context.deckDataStore.edit { prefs ->
+                prefs[Keys.DARK_MODE] = s.optBoolean("darkMode", true)
+                prefs[Keys.AUTO_RECONNECT] = s.optBoolean("autoReconnect", true)
+                prefs[Keys.HAPTICS_ENABLED] = s.optBoolean("hapticsEnabled", true)
+                prefs[Keys.NAV_MODE] = nav.name
+                prefs[Keys.CONTROL_DENSITY] = density.name
+                prefs[Keys.FIT_ONE_SCREEN] = s.optBoolean("fitOneScreen", false)
+                prefs[Keys.WIDGET_THEME] = theme.name
+                prefs[Keys.WIDGET_BUTTONS] = buttons.joinToString(",") { it.id }
+                prefs[Keys.CLIPBOARD_HISTORY] = history.joinToString("\\u001F")
+            }
+        }.isSuccess
     }
 
     suspend fun setWidgetConfig(
