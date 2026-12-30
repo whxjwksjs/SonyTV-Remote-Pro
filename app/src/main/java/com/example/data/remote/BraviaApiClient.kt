@@ -347,8 +347,13 @@ class BraviaApiClient(
                 }
                 val volRes = getVolumeInfo(tv)
                 val (vol, maxVol, muted) = if (volRes is BraviaResult.Success) volRes.data else Triple(0, 100, false)
-                val sysRes = getSystemInfo(tv)
-                val model = if (sysRes is BraviaResult.Success) sysRes.data else tv.modelName
+                val hasAuth = tv.psk.isNotBlank() || tv.authCookie.isNotBlank()
+                val model = if (hasAuth) {
+                    val sysRes = getSystemInfo(tv)
+                    if (sysRes is BraviaResult.Success) sysRes.data else tv.modelName
+                } else {
+                    tv.modelName
+                }
                 return BraviaResult.Success(
                     TvStatusSnapshot(
                         isPoweredOn = true,
@@ -373,21 +378,20 @@ class BraviaApiClient(
 
     suspend fun sendIrccCode(tv: SavedTvEntity, code: String): BraviaResult<Unit> =
         withContext(Dispatchers.IO) {
-            val soapBody = """
-                <?xml version="1.0"?>
-                <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
-                  <s:Body>
-                    <u:X_SendIRCC xmlns:u="urn:schemas-sony-com:service:IRCC:1">
-                      <IRCCCode>$code</IRCCCode>
-                    </u:X_SendIRCC>
-                  </s:Body>
-                </s:Envelope>
-            """.trimIndent()
+            val soapBody =
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
+                    "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">" +
+                    "<s:Body>" +
+                    "<u:X_SendIRCC xmlns:u=\"urn:schemas-sony-com:service:IRCC:1\">" +
+                    "<IRCCCode>$code</IRCCCode>" +
+                    "</u:X_SendIRCC>" +
+                    "</s:Body>" +
+                    "</s:Envelope>"
 
             val requestBuilder = Request.Builder()
                 .url("${baseUrl(tv)}/sony/IRCC")
                 .post(soapBody.toRequestBody(xmlMedia))
-                .header("Content-Type", "text/xml; charset=UTF-8")
+                .header("Content-Type", "text/xml; charset=\"utf-8\"")
                 .header("SOAPACTION", "\"urn:schemas-sony-com:service:IRCC:1#X_SendIRCC\"")
 
             if (tv.psk.isNotBlank()) {
@@ -401,6 +405,9 @@ class BraviaApiClient(
             try {
                 httpClient.newCall(requestBuilder.build()).execute().use { response ->
                     val latency = System.currentTimeMillis() - start
+                    val errBody = if (!response.isSuccessful) {
+                        response.body?.string().orEmpty().replace(Regex("\\s+"), " ").take(180)
+                    } else ""
                     if (response.code == 401 || response.code == 403) {
                         DebugLogStore.error("IRCC", "HTTP ${response.code} (auth required)", "host=${tv.ipAddress}:${tv.port} ${latency}ms")
                         return@withContext BraviaResult.AuthError(
@@ -413,8 +420,20 @@ class BraviaApiClient(
                         )
                     }
                     if (!response.isSuccessful) {
-                        DebugLogStore.error("IRCC", "HTTP ${response.code}", "host=${tv.ipAddress}:${tv.port} ${latency}ms")
-                        return@withContext BraviaResult.NetworkError("IRCC failed (HTTP ${response.code})")
+                        val noAuth = tv.psk.isBlank() && tv.authCookie.isBlank()
+                        DebugLogStore.error(
+                            "IRCC",
+                            "HTTP ${response.code}",
+                            "host=${tv.ipAddress}:${tv.port} ${latency}ms body=${errBody.ifBlank { "empty" }}"
+                        )
+                        return@withContext if (response.code == 500 && noAuth) {
+                            BraviaResult.AuthError(
+                                httpCode = 500,
+                                message = "TV rejected button (no PSK or PIN saved). Enter your TV PSK or tap Pair PIN."
+                            )
+                        } else {
+                            BraviaResult.ApiError(response.code, "IRCC HTTP ${response.code}${if (errBody.isNotBlank()) ": $errBody" else ""}")
+                        }
                     }
                     DebugLogStore.api("IRCC", "Sent OK", "host=${tv.ipAddress} ${latency}ms")
                     BraviaResult.Success(Unit, latency)

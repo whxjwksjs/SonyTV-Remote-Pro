@@ -99,14 +99,46 @@ class ConnectionTroubleshooter(
                     status = DiagnosticStatus.PASS,
                     detail = "Bravia JSON-RPC endpoint responded on port ${tv.port} in ${powerRes.latencyMs} ms"
                 )
-                steps[3] = steps[3].copy(
-                    status = DiagnosticStatus.PASS,
-                    detail = when {
-                        tv.psk.isNotBlank() -> "Pre-Shared Key accepted."
-                        tv.authCookie.isNotBlank() -> "TV PIN pairing cookie accepted."
-                        else -> "TV allowed access."
+                // getPowerStatus is public on Sony X800H — verify auth using restricted getSystemInformation!
+                steps[3] = steps[3].copy(status = DiagnosticStatus.RUNNING, detail = "Verifying PSK / PIN credentials…")
+                onProgress(steps.toList())
+                when (val authRes = apiClient.getSystemInfo(tv)) {
+                    is BraviaResult.Success -> {
+                        steps[3] = steps[3].copy(
+                            status = DiagnosticStatus.PASS,
+                            detail = when {
+                                tv.psk.isNotBlank() -> "Pre-Shared Key accepted (${authRes.data})."
+                                tv.authCookie.isNotBlank() -> "PIN cookie accepted (${authRes.data})."
+                                else -> "TV allowed full access (${authRes.data})."
+                            }
+                        )
                     }
-                )
+                    is BraviaResult.AuthError -> {
+                        steps[3] = steps[3].copy(
+                            status = DiagnosticStatus.FAIL,
+                            detail = if (tv.psk.isBlank() && tv.authCookie.isBlank()) {
+                                "Public status works, but remote buttons need your TV's PSK or PIN pairing."
+                            } else {
+                                authRes.message
+                            },
+                            recommendation = "Tap 'Edit PSK' to enter the exact PSK you set on your TV (Settings → Network → Home Network → IP Control → Pre-Shared Key), OR tap 'Pair with TV PIN'.",
+                            fixActionLabel = if (tv.psk.isBlank()) "Edit PSK" else "Pair with TV PIN",
+                            fixActionType = if (tv.psk.isBlank()) DiagnosticFixType.EDIT_PSK else DiagnosticFixType.PAIR_PIN
+                        )
+                    }
+                    is BraviaResult.ApiError -> {
+                        steps[3] = steps[3].copy(
+                            status = DiagnosticStatus.WARN,
+                            detail = "Auth probe returned error ${authRes.code}: ${authRes.message}"
+                        )
+                    }
+                    is BraviaResult.NetworkError -> {
+                        steps[3] = steps[3].copy(
+                            status = DiagnosticStatus.WARN,
+                            detail = authRes.message
+                        )
+                    }
+                }
                 val isOn = powerRes.data
                 steps[4] = if (isOn) {
                     steps[4].copy(

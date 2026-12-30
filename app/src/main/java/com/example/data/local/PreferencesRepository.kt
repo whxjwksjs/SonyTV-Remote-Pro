@@ -22,6 +22,7 @@ data class UserPreferences(
     val hapticsEnabled: Boolean = true,
     val navMode: NavMode = NavMode.DPAD,
     val controlDensity: ControlDensity = ControlDensity.STANDARD,
+    val fitOneScreen: Boolean = false,
     val activeTvId: Long = -1L,
     val clipboardHistory: List<String> = emptyList(),
     val widgetTvId: Long = -1L,
@@ -42,6 +43,7 @@ class PreferencesRepository(private val context: Context) {
         val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
         val NAV_MODE = stringPreferencesKey("nav_mode")
         val CONTROL_DENSITY = stringPreferencesKey("control_density")
+        val FIT_ONE_SCREEN = booleanPreferencesKey("fit_one_screen")
         val ACTIVE_TV_ID = longPreferencesKey("active_tv_id")
         val CLIPBOARD_HISTORY = stringPreferencesKey("clipboard_history")
         val WIDGET_TV_ID = longPreferencesKey("widget_tv_id")
@@ -76,6 +78,7 @@ class PreferencesRepository(private val context: Context) {
             hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
             navMode = nav,
             controlDensity = density,
+            fitOneScreen = prefs[Keys.FIT_ONE_SCREEN] ?: false,
             activeTvId = prefs[Keys.ACTIVE_TV_ID] ?: -1L,
             clipboardHistory = history,
             widgetTvId = prefs[Keys.WIDGET_TV_ID] ?: -1L,
@@ -104,6 +107,10 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setControlDensity(density: ControlDensity) {
         context.deckDataStore.edit { it[Keys.CONTROL_DENSITY] = density.name }
+    }
+
+    suspend fun setFitOneScreen(enabled: Boolean) {
+        context.deckDataStore.edit { it[Keys.FIT_ONE_SCREEN] = enabled }
     }
 
     suspend fun setActiveTvId(id: Long) {

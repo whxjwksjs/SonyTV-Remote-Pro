@@ -277,7 +277,7 @@ class DeckRemoteViewModel(
                     ConnectionState.STANDBY
                 }
                 repo.markConnected(tv.id)
-                if (res.data.isPoweredOn) {
+                if (res.data.isPoweredOn && (tv.psk.isNotBlank() || tv.authCookie.isNotBlank())) {
                     val inputsRes = repo.apiClient.getExternalInputs(tv)
                     if (inputsRes is BraviaResult.Success) {
                         _externalInputs.value = inputsRes.data
@@ -338,7 +338,7 @@ class DeckRemoteViewModel(
                 is BraviaResult.ApiError -> showFeedback(res.message, isError = true)
                 is BraviaResult.NetworkError -> {
                     _connectionState.value = ConnectionState.OFFLINE
-                    showFeedback("TV unreachable — tap Diagnose to troubleshoot", isError = true)
+                    showFeedback("TV unreachable — open Diagnose tab to check", isError = true)
                 }
             }
         }
@@ -631,6 +631,11 @@ class DeckRemoteViewModel(
     fun setControlDensity(density: ControlDensity) {
         triggerHaptic()
         viewModelScope.launch { repo.preferences.setControlDensity(density) }
+    }
+
+    fun setFitOneScreen(enabled: Boolean) {
+        triggerHaptic()
+        viewModelScope.launch { repo.preferences.setFitOneScreen(enabled) }
     }
 
     fun setDarkMode(enabled: Boolean) {

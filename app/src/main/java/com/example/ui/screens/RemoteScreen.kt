@@ -19,8 +19,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.FitScreen
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.ViewStream
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -57,6 +59,7 @@ fun RemoteScreen(
     onToggleModuleVisibility: (String) -> Unit,
     onNavModeChange: (NavMode) -> Unit,
     onDensityChange: (ControlDensity) -> Unit,
+    onToggleFitOneScreen: (Boolean) -> Unit,
     onPowerToggle: () -> Unit,
     onIrcc: (BraviaIrcc) -> Unit,
     onSetVolume: (Int) -> Unit,
@@ -94,15 +97,45 @@ fun RemoteScreen(
                 modifier = Modifier.weight(1f)
             )
             IconButton(
-                onClick = onToggleEditLayout,
-                modifier = Modifier.testTag("btn_edit_layout")
+                onClick = { onToggleFitOneScreen(!uiState.preferences.fitOneScreen) },
+                modifier = Modifier.testTag("btn_toggle_fit_screen")
             ) {
                 Icon(
-                    imageVector = if (uiState.isEditLayoutMode) Icons.Rounded.Check else Icons.Rounded.Tune,
-                    contentDescription = "Edit remote layout",
-                    tint = if (uiState.isEditLayoutMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    imageVector = if (uiState.preferences.fitOneScreen) Icons.Rounded.ViewStream else Icons.Rounded.FitScreen,
+                    contentDescription = if (uiState.preferences.fitOneScreen) "Switch to scrollable remote" else "Fit all controls on screen",
+                    tint = if (uiState.preferences.fitOneScreen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            if (!uiState.preferences.fitOneScreen) {
+                IconButton(
+                    onClick = onToggleEditLayout,
+                    modifier = Modifier.testTag("btn_edit_layout")
+                ) {
+                    Icon(
+                        imageVector = if (uiState.isEditLayoutMode) Icons.Rounded.Check else Icons.Rounded.Tune,
+                        contentDescription = "Edit remote layout",
+                        tint = if (uiState.isEditLayoutMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        if (uiState.preferences.fitOneScreen) {
+            FitScreenRemoteContent(
+                isPoweredOn = uiState.statusSnapshot.isPoweredOn && uiState.connectionState == ConnectionState.CONNECTED,
+                isMuted = uiState.statusSnapshot.isMuted,
+                navMode = uiState.preferences.navMode,
+                onNavModeChange = onNavModeChange,
+                onPowerToggle = onPowerToggle,
+                onOpenVoice = onOpenVoice,
+                onOpenText = onOpenTextPaste,
+                onPasteQuick = onPasteAndSendQuick,
+                onIrcc = onIrcc,
+                onSwitchInputUri = onSwitchInputUri,
+                onLaunchApp = onLaunchApp,
+                modifier = Modifier.weight(1f)
+            )
+            return@Column
         }
 
         AnimatedVisibility(visible = uiState.isEditLayoutMode) {

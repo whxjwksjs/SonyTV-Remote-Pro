@@ -121,7 +121,7 @@ object DebugLogStore {
                 "$1[REDACTED]"
             )
             .replace(
-                Regex("(auth=)([^\\s,;\"']+)", RegexOption.IGNORE_CASE),
+                Regex("(Cookie\\s*[:=]\\s*[^;\\n]*auth=)([^\\s,;\"']+)", RegexOption.IGNORE_CASE),
                 "$1[REDACTED]"
             )
     }

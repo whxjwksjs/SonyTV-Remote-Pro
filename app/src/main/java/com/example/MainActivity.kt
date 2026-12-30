@@ -72,7 +72,7 @@ private enum class DeckDestination(
     TVS("tvs", "TVs", Icons.Rounded.Tv, Icons.Outlined.Tv),
     AUTOMATIONS("automations", "Auto", Icons.Rounded.AutoAwesome, Icons.Outlined.AutoAwesome),
     WIDGET("widget", "Widget", Icons.Rounded.Widgets, Icons.Outlined.Widgets),
-    DIAGNOSE("diagnose", "Fix", Icons.Rounded.HealthAndSafety, Icons.Outlined.HealthAndSafety)
+    DIAGNOSE("diagnose", "Diagnose", Icons.Rounded.HealthAndSafety, Icons.Outlined.HealthAndSafety)
 }
 
 class MainActivity : ComponentActivity() {
@@ -208,6 +208,7 @@ private fun DeckRemoteRoot(viewModel: DeckRemoteViewModel) {
                             onToggleModuleVisibility = viewModel::toggleModuleVisibility,
                             onNavModeChange = viewModel::setNavMode,
                             onDensityChange = viewModel::setControlDensity,
+                            onToggleFitOneScreen = viewModel::setFitOneScreen,
                             onPowerToggle = viewModel::togglePower,
                             onIrcc = viewModel::sendIrcc,
                             onSetVolume = viewModel::setVolumeDirect,
