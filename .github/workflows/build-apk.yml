@@ -118,8 +118,17 @@ jobs:
           path: dist/DeckRemote-release.apk
           if-no-files-found: error
 
-      - name: Attach APKs to GitHub Release on tag
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: Publish or update the main release
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: main
+          name: Latest main build
+          body: |
+            Automatically built from the latest commit on the main branch.
+
+            Download the APK below and install it on your Android device.
           files: dist/*.apk
+          make_latest: true
+          fail_on_unmatched_files: true
+          prerelease: false
